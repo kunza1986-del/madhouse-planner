@@ -136,22 +136,44 @@ public class MainActivity extends Activity {
 
         /** Holt Daten ohne CORS-Grenzen (nur freigegebene Server), Antwort über window.__httpCb(id, status, text). */
         @JavascriptInterface
-        public void httpGet(final String id, final String adresse) {
+        public void httpGet(final String id, final String adresse) { request(id, "GET", adresse, "{}", "", false); }
+
+        /** Server freigeben (z. B. Home Assistant im Heimnetz); gilt dauerhaft. */
+        @JavascriptInterface
+        public void allowHost(String host) {
+            if (host == null || host.isEmpty()) return;
+            android.content.SharedPreferences p = getSharedPreferences("madhouse", MODE_PRIVATE);
+            java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("hosts", new java.util.HashSet<>()));
+            s.add(host.toLowerCase());
+            p.edit().putStringSet("hosts", s).apply();
+        }
+
+        /** Allgemeine Anfrage; b64 = Antwort als Base64 (Bilder). Antwort über window.__httpCb(id, status, text). */
+        @JavascriptInterface
+        public void request(final String id, final String methode, final String adresse, final String kopf, final String inhalt, final boolean b64) {
             new Thread(() -> {
                 int status = 0; String text = "";
                 try {
                     URL u = new URL(adresse);
-                    if (!"https".equals(u.getProtocol()) || !u.getHost().endsWith("adsb.lol")) throw new Exception("nicht erlaubt");
+                    if (!erlaubt(u)) throw new Exception("nicht erlaubt");
                     HttpURLConnection c = (HttpURLConnection) u.openConnection();
-                    c.setConnectTimeout(8000); c.setReadTimeout(12000);
+                    c.setConnectTimeout(8000); c.setReadTimeout(15000);
+                    c.setRequestMethod(methode);
                     c.setRequestProperty("User-Agent", "MadhousePlanner/1.0 (privat)");
+                    JSONObject h = new JSONObject(kopf == null || kopf.isEmpty() ? "{}" : kopf);
+                    java.util.Iterator<String> it = h.keys();
+                    while (it.hasNext()) { String k = it.next(); c.setRequestProperty(k, h.getString(k)); }
+                    if (inhalt != null && !inhalt.isEmpty() && !"GET".equals(methode)) {
+                        c.setDoOutput(true);
+                        c.getOutputStream().write(inhalt.getBytes("UTF-8"));
+                    }
                     status = c.getResponseCode();
                     InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();
                     if (in != null) {
                         ByteArrayOutputStream b = new ByteArrayOutputStream();
                         byte[] buf = new byte[8192]; int n;
                         while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-                        text = b.toString("UTF-8");
+                        text = b64 ? android.util.Base64.encodeToString(b.toByteArray(), android.util.Base64.NO_WRAP) : b.toString("UTF-8");
                     }
                     c.disconnect();
                 } catch (Exception e) { status = 0; }
@@ -159,6 +181,14 @@ public class MainActivity extends Activity {
                 new Handler(Looper.getMainLooper()).post(() -> { if (web != null) web.evaluateJavascript(js, null); });
             }).start();
         }
+    }
+
+    private boolean erlaubt(URL u) {
+        String h = u.getHost().toLowerCase(), pr = u.getProtocol();
+        if (!"https".equals(pr) && !"http".equals(pr)) return false;
+        if (h.endsWith("adsb.lol") || h.equals("calendar.google.com")) return "https".equals(pr);
+        java.util.Set<String> s = getSharedPreferences("madhouse", MODE_PRIVATE).getStringSet("hosts", new java.util.HashSet<>());
+        return s.contains(h);
     }
 
     private boolean istTablet() {

@@ -28,6 +28,7 @@ const I = {
   waesche: s => ic('<rect x="4" y="3" width="16" height="18" rx="2.5"/><circle cx="12" cy="13" r="4.5"/><path d="M7.5 6.5h.01M10.5 6.5h3"/>', s),
   back: s => ic('<path d="M15 5l-7 7 7 7"/>', s),
   check: s => ic('<path d="M5 12.5l4.5 4.5L19 7.5"/>', s, 3),
+  timer: s => ic('<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5"/>', s),
 };
 
 // ---------- Zeit ----------
@@ -574,15 +575,29 @@ const APS = { EDRY: [49.3069, 8.4514], EDDK: [50.8659, 7.1427], EDDG: [52.1346, 
 let FL = LS.get('fleet', {}), flBusy = false, flTs = 0, flErr = '';
 const httpCbs = {};
 window.__httpCb = (id, st, text) => { const f = httpCbs[id]; delete httpCbs[id]; if (f) f(st, text); };
-function getJSON(url) {
-  if (AND && AND.httpGet) return new Promise((res, rej) => {
+// Anfragen: in der Android-App über die Brücke (ohne CORS, auch Heimnetz), sonst fetch
+function http(url, opt = {}) {
+  const method = opt.method || 'GET', headers = opt.headers || {}, body = opt.body || '', b64 = !!opt.b64;
+  if (AND && AND.request) return new Promise((res, rej) => {
     const id = 'h' + Date.now() + Math.random().toString(16).slice(2);
-    httpCbs[id] = (st, text) => { if (st >= 200 && st < 300) { try { res(JSON.parse(text)); } catch (e) { rej(e); } } else rej(new Error('HTTP ' + st)); };
-    AND.httpGet(id, url);
-    setTimeout(() => { if (httpCbs[id]) { delete httpCbs[id]; rej(new Error('timeout')); } }, 20000);
+    httpCbs[id] = (st, text) => (st >= 200 && st < 300) ? res(text) : rej(Object.assign(new Error('HTTP ' + st), { status: st }));
+    AND.request(id, method, url, JSON.stringify(headers), body, b64);
+    setTimeout(() => { if (httpCbs[id]) { delete httpCbs[id]; rej(new Error('timeout')); } }, 25000);
   });
-  return fetch(url).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+  if (AND && AND.httpGet && method === 'GET' && !b64 && !Object.keys(headers).length) return new Promise((res, rej) => {
+    const id = 'h' + Date.now() + Math.random().toString(16).slice(2);
+    httpCbs[id] = (st, text) => (st >= 200 && st < 300) ? res(text) : rej(new Error('HTTP ' + st));
+    AND.httpGet(id, url);
+    setTimeout(() => { if (httpCbs[id]) { delete httpCbs[id]; rej(new Error('timeout')); } }, 25000);
+  });
+  return fetch(url, { method, headers, body: method === 'GET' ? undefined : body }).then(async r => {
+    if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
+    if (!b64) return r.text();
+    const buf = new Uint8Array(await r.arrayBuffer()); let s2 = ''; for (let i = 0; i < buf.length; i += 8192) s2 += String.fromCharCode.apply(null, buf.subarray(i, i + 8192));
+    return btoa(s2);
+  });
 }
+const getJSON = (url, opt) => http(url, opt).then(t => JSON.parse(t));
 function km(a, b, c, d) { const R = 6371, x = (d - b) * Math.PI / 180 * Math.cos((a + c) * Math.PI / 360), y = (c - a) * Math.PI / 180; return R * Math.sqrt(x * x + y * y); }
 function nearAp(lat, lon) { let best = null, bd = 1e9; for (const k in APS) { const d = km(lat, lon, APS[k][0], APS[k][1]); if (d < bd) { bd = d; best = k; } } return { ap: best, d: bd }; }
 async function loadFleet(force) {
@@ -601,12 +616,70 @@ async function loadFleet(force) {
       const old = FL[R];
       const na = nearAp(a.lat, a.lon);
       const ground = a.alt_baro === 'ground' || (alt < 1500 && (+a.gs || 0) < 60);
-      FL[R] = { lat: a.lat, lon: a.lon, alt, gs: +a.gs || 0, trk: +a.track || +a.true_heading || 0, cs: String(a.flight || '').trim(), ts, ground, ap: na.d < 15 ? na.ap : '', from: old && old.ground ? old.ap : (old && old.from) || '', since: ground ? (old && old.ground && old.ap === (na.d < 15 ? na.ap : '') ? old.since : ts) : (old && !old.ground ? old.since : ts) };
+      const startedNow = !ground && (!old || old.ground || Date.now() - old.ts > 30 * 60000);
+      FL[R] = { hex: String(a.hex || ''), lat: a.lat, lon: a.lon, alt, gs: +a.gs || 0, vr: +a.baro_rate || +a.geom_rate || 0, trk: +a.track || +a.true_heading || 0, cs: String(a.flight || '').trim(), ts, ground, ap: na.d < 15 ? na.ap : '',
+        org: startedNow ? (old && old.ground && old.ap ? old.ap : '') : (old && old.org) || '', orgTs: startedNow ? (old && old.ground ? old.ts : 0) : (old && old.orgTs) || 0, dst: startedNow ? '' : (old && old.dst) || '', dstSrc: startedNow ? '' : (old && old.dstSrc) || '',
+        dep: startedNow ? (old && old.ground ? old.ts : 0) : (old && old.dep) || 0, flown: startedNow ? 0 : (old && old.flown) || 0, traceTry: startedNow ? 0 : (old && old.traceTry) || 0, routeTry: startedNow ? 0 : (old && old.routeTry) || 0,
+        since: ground ? (old && old.ground && old.ap === (na.d < 15 ? na.ap : '') ? old.since : ts) : (old && !old.ground ? old.since : ts) };
+      if (old && !ground && !startedNow && old.lat != null) FL[R].flown += km(old.lat, old.lon, a.lat, a.lon);
     }
     LS.set('fleet', FL); flErr = '';
+    await enrichFlights();
+    LS.set('fleet', FL);
   } catch (e) { flErr = 'Flugdaten nicht erreichbar'; }
   flBusy = false;
   if (S.hub) renderHub();
+}
+// Abflugort aus dem Tagesverlauf (Trace), Ziel aus der Routendatenbank oder dem Sinkflug
+async function enrichFlights() {
+  for (const r of FLEET) {
+    const f = FL[r];
+    if (!f || f.ground || Date.now() - f.ts > 4 * 60000) continue;
+    if ((!f.org || !f.dep) && f.hex && Date.now() - (f.traceTry || 0) > 10 * 60000) {
+      f.traceTry = Date.now();
+      try {
+        const hx = f.hex.toLowerCase();
+        const t = await getJSON(`https://globe.adsb.lol/data/traces/${hx.slice(-2)}/trace_full_${hx}.json`);
+        const tr = t.trace || [];
+        let gi = -1;
+        for (let i = tr.length - 1; i >= 0; i--) { const e = tr[i]; if (e[3] === 'ground' || ((+e[3] || 0) < 800 && (+e[4] || 0) < 70)) { gi = i; break; } }
+        const pt = tr[gi >= 0 ? gi : 0];
+        if (pt) {
+          const na = nearAp(pt[1], pt[2]);
+          if (na.d < 25) f.org = na.ap;
+          f.dep = Math.round(((t.timestamp || 0) + (+pt[0] || 0)) * 1000) || f.dep;
+          let d = 0; for (let i = Math.max(gi, 0) + 1; i < tr.length; i++) d += km(tr[i - 1][1], tr[i - 1][2], tr[i][1], tr[i][2]);
+          if (d) f.flown = d;
+        }
+      } catch (e) { }
+    }
+    if (!f.dst && f.cs && Date.now() - (f.routeTry || 0) > 15 * 60000) {
+      f.routeTry = Date.now();
+      try {
+        const res = await getJSON('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planes: [{ callsign: f.cs, lat: f.lat, lng: f.lon }] }) });
+        const rt = Array.isArray(res) ? res[0] : null;
+        if (rt && rt.plausible && rt.airport_codes && rt.airport_codes !== 'unknown') {
+          const codes = String(rt.airport_codes).split('-'); const last = codes[codes.length - 1];
+          if (APS[last] || (rt._airports && rt._airports.length)) {
+            const ap = (rt._airports || []).find(x => x.icao === last);
+            if (!APS[last] && ap) APS[last] = [ap.lat, ap.lon];
+            if (APS[last]) { f.dst = last; f.dstSrc = 'route'; if (!f.org && APS[codes[0]]) f.org = codes[0]; }
+          }
+        }
+      } catch (e) { }
+    }
+    // Sinkflug: nächstgelegener Flughafen voraus
+    if ((!f.dst || f.dstSrc === 'sink') && f.alt < 16000 && f.vr < -400) {
+      let best = null, bd = 1e9;
+      for (const k in APS) {
+        const d = km(f.lat, f.lon, APS[k][0], APS[k][1]); if (d > 160) continue;
+        const brg = (Math.atan2((APS[k][1] - f.lon) * Math.cos(f.lat * Math.PI / 180), APS[k][0] - f.lat) * 180 / Math.PI + 360) % 360;
+        const diff = Math.abs(((brg - f.trk) + 540) % 360 - 180);
+        if (diff < 50 && d < bd) { bd = d; best = k; }
+      }
+      if (best) { f.dst = best; f.dstSrc = 'sink'; }
+    }
+  }
 }
 // Zustand je Jet: live in der Luft, am Boden (zuletzt gesehen), unbekannt
 function fleetState(reg) {
@@ -614,7 +687,18 @@ function fleetState(reg) {
   if (!f) return { k: 'none', txt: 'Noch keine Position' };
   const age = Date.now() - f.ts;
   const live = age < 4 * 60000;
-  if (live && !f.ground) return { k: 'air', f, txt: `FL${pad(Math.round(f.alt / 100)).padStart(3, '0')} · ${Math.round(f.gs)} kt`, sub: f.cs && f.cs !== reg.replace('-', '') ? f.cs : '' };
+  if (live && !f.ground) {
+    const o = { k: 'air', f, txt: `FL${String(Math.round(f.alt / 100)).padStart(3, '0')} · ${Math.round(f.gs)} kt`, sub: f.cs && f.cs !== reg.replace('-', '') ? f.cs : '', org: f.org, dst: f.dst };
+    if (f.dst && APS[f.dst]) {
+      const rest = km(f.lat, f.lon, APS[f.dst][0], APS[f.dst][1]);
+      const total = f.org && APS[f.org] ? Math.max(rest, km(APS[f.org][0], APS[f.org][1], APS[f.dst][0], APS[f.dst][1])) : 0;
+      const flown = total ? Math.max(0, total - rest) : f.flown;
+      o.pct = total ? Math.min(.99, Math.max(.01, flown / (flown + rest))) : (f.flown ? Math.min(.99, f.flown / (f.flown + rest)) : null);
+      o.eta = f.gs > 60 ? new Date(Date.now() + (rest / (f.gs * 1.852)) * 3600000 + (f.alt > 10000 ? 6 * 60000 : 0)) : null;
+      o.rest = rest;
+    }
+    return o;
+  }
   // nicht mehr gesehen: wenn tief bei einem Flughafen, dort gelandet
   const na = nearAp(f.lat, f.lon);
   if (f.ground || (f.alt < 6000 && na.d < 40)) return { k: 'gnd', f, ap: f.ap || (na.d < 40 ? na.ap : ''), txt: (f.ap || (na.d < 40 ? na.ap : '')) || 'am Boden', since: f.ground ? f.since : f.ts };
@@ -632,7 +716,7 @@ function fleetMap(w, h) {
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   if (cw / ch < w / h) cw = ch * w / h; else ch = cw * h / w;
   cw *= 1.36; ch *= 1.36;
-  const vb = [cx - cw / 2, cy - ch / 2, cw, ch];
+  const vb = [cx - cw / 2, cy - ch / 2 - ch * .07, cw, ch]; // etwas Luft oben für die Überschrift
   const sc = cw / w; // Karteneinheiten pro Pixel
   const plane = (x, y, rot, live) => `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${rot}) scale(${(sc * 1.15).toFixed(3)})"><path d="M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z" fill="${live ? '#FFFFFF' : '#9FB4D3'}" stroke="#0B1B33" stroke-width="1.2"/></g>`;
   let marks = '', labels = '';
@@ -662,16 +746,366 @@ function fleetMap(w, h) {
 }
 function fleetTile() {
   loadFleet();
-  const rows = FLEET.map(r => {
+  const order = { air: 0, gnd: 1, lost: 2, none: 3 };
+  const regs = FLEET.slice().sort((x, y) => order[fleetState(x).k] - order[fleetState(y).k]);
+  const cards = regs.map(r => {
     const st = fleetState(r);
-    const ic = st.k === 'air' ? '<i class="dot air"></i>' : st.k === 'gnd' ? '<i class="dot gnd"></i>' : '<i class="dot"></i>';
-    const det = st.k === 'air' ? `${st.txt}${st.sub ? ' · ' + esc(st.sub) : ''}` : st.k === 'gnd' ? `${st.ap ? st.ap + ' · ' : ''}seit ${relDay(ymd(new Date(st.since))) === 'heute' ? hm(new Date(st.since)) : dayShort(ymd(new Date(st.since)))}` : st.k === 'lost' ? `${st.ap ? 'bei ' + st.ap + ' · ' : ''}${st.txt}` : st.txt;
-    return `<div class="fl-r">${ic}<b>${r}</b><span class="fl-st ${st.k}">${st.k === 'air' ? 'In der Luft' : st.k === 'gnd' ? esc(st.txt) : st.k === 'lost' ? 'Unterwegs?' : '–'}</span><small>${det}</small></div>`;
+    const reg = `<b class="jc-reg">${r}</b>`;
+    if (st.k === 'air') {
+      const route = `<span class="jc-ap">${esc(st.org || '····')}</span><span class="jc-line"><i style="width:${st.pct != null ? Math.round(st.pct * 100) : 0}%"></i><em style="left:${st.pct != null ? Math.round(st.pct * 100) : 50}%">${PLANE_MINI}</em></span><span class="jc-ap">${esc(st.dst || '····')}</span>`;
+      const info = [st.txt, st.eta ? 'an ' + hm(st.eta) : (st.f.dep ? 'seit ' + dur(Date.now() - st.f.dep) : ''), st.sub].filter(Boolean).join(' · ');
+      return `<div class="jc air"><div class="jc-top">${reg}<span class="jc-st air">In der Luft</span></div><div class="jc-route">${route}</div><div class="jc-info">${esc(info)}${st.f.dstSrc === 'sink' ? ' · Ziel geschätzt' : ''}</div></div>`;
+    }
+    if (st.k === 'gnd') {
+      const since = new Date(st.since);
+      return `<div class="jc"><div class="jc-top">${reg}<span class="jc-st gnd">Am Boden</span></div><div class="jc-info"><b>${esc(st.ap || '–')}</b> · seit ${relDay(ymd(since)) === 'heute' ? hm(since) + ' Uhr' : dayShort(ymd(since))}</div></div>`;
+    }
+    if (st.k === 'lost') return `<div class="jc"><div class="jc-top">${reg}<span class="jc-st lost">Kein Signal</span></div><div class="jc-info">${st.ap ? 'zuletzt bei ' + esc(st.ap) + ' · ' : ''}${esc(st.txt.replace('Signal weg ', ''))} Uhr</div></div>`;
+    return `<div class="jc"><div class="jc-top">${reg}<span class="jc-st">–</span></div><div class="jc-info">Noch keine Position</div></div>`;
   }).join('');
   const nAir = FLEET.filter(r => fleetState(r).k === 'air').length;
-  return `<div class="tile fleet"><div class="fl-head"><div class="t-h">SCA-Flotte live</div><div class="fl-cnt">${nAir ? `${nAir} in der Luft` : 'alle am Boden'}</div></div>
-    <div class="fl-mapbox">${fleetMap(560, 360)}</div><div class="fl-list">${rows}</div>
-    <div class="fl-foot">${flErr ? esc(flErr) + ' · ' : ''}Daten: adsb.lol (ODbL) · Karte: Natural Earth</div></div>`;
+  return `<div class="tile fleet"><div class="fl-mapbox">${fleetMap(350, 260)}<div class="fl-head"><div class="t-h">SCA-Flotte</div><div class="fl-cnt">${nAir ? `${nAir} in der Luft` : 'alle am Boden'}</div></div></div>
+    <div class="fl-cards">${cards}</div>
+    <div class="fl-foot">${flErr ? esc(flErr) + ' · ' : ''}adsb.lol (ODbL) · Natural Earth</div></div>`;
+}
+const PLANE_MINI = `<svg width="16" height="16" viewBox="-14 -14 28 28"><path transform="rotate(90)" d="M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z" fill="#fff"/></svg>`;
+const dur = ms => { const m = Math.round(ms / 60000); return m >= 60 ? Math.floor(m / 60) + ':' + pad(m % 60) + ' h' : m + ' min'; };
+
+// ---------- Timer ----------
+let TIMERS = LS.get('timers', []);
+let audioCtx = null, alarmLoop = null;
+function ensureAudio() { try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) { } }
+function beep(f, t0, d, v) {
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(audioCtx.destination);
+  g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(v, t0 + .015); g.gain.exponentialRampToValueAtTime(.0005, t0 + d);
+  o.start(t0); o.stop(t0 + d + .02);
+}
+function chime(kind) {
+  ensureAudio(); if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  if (kind === 'bell') { beep(1046, t, .6, .5); beep(784, t + .45, .9, .5); return; }
+  [0, .18, .36].forEach((d, i) => beep(i === 2 ? 1318 : 1046, t + d, .16, .55));
+}
+const fmtLeft = ms => { const s2 = Math.max(0, Math.ceil(ms / 1000)); const h = Math.floor(s2 / 3600), m = Math.floor(s2 % 3600 / 60), ss = s2 % 60; return h ? `${h}:${pad(m)}:${pad(ss)}` : `${m}:${pad(ss)}`; };
+function addTimer(sec, name) {
+  ensureAudio();
+  const t = { id: 't' + Date.now(), name: name || (sec >= 60 ? Math.round(sec / 60) + ' Minuten' : sec + ' Sekunden'), end: Date.now() + sec * 1000, total: sec * 1000 };
+  TIMERS.push(t); LS.set('timers', TIMERS); vib(15);
+  snack(`Timer ${t.name} · fertig um ${hm(new Date(t.end))}`);
+  if (S.hub) renderHub();
+}
+function stopTimer(id) { TIMERS = TIMERS.filter(t => t.id !== id); LS.set('timers', TIMERS); if (S.hub) renderHub(); }
+function ringTimer(t) {
+  t.rung = true; LS.set('timers', TIMERS);
+  S.nightOff = Date.now() + 120000;
+  let el = $('#alarm'); if (!el) { el = document.createElement('div'); el.id = 'alarm'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="al-in"><div class="al-ic">${I.timer(64)}</div><div class="al-t">${esc(t.name)}</div><div class="al-s">ist fertig</div>
+    <div class="al-b"><button class="pill" data-al-snooze="${esc(t.id)}">+1 Minute</button><button class="pill pri" data-al-off="${esc(t.id)}">Aus</button></div></div>`;
+  el.classList.add('on');
+  clearInterval(alarmLoop); chime(); vib(400);
+  const stopAt = Date.now() + 180000;
+  alarmLoop = setInterval(() => { if (Date.now() > stopAt) return alarmOff(); chime(); vib(300); }, 1600);
+}
+function alarmOff(id) { clearInterval(alarmLoop); alarmLoop = null; const el = $('#alarm'); if (el) el.classList.remove('on'); if (id) stopTimer(id); }
+setInterval(() => {
+  if (!TIMERS.length) return;
+  const n = Date.now();
+  for (const t of TIMERS) {
+    const left = t.end - n;
+    $$(`[data-tml="${t.id}"]`).forEach(x => x.textContent = fmtLeft(left));
+    $$(`[data-tmb="${t.id}"]`).forEach(x => x.style.width = Math.max(0, Math.min(100, 100 * (1 - left / t.total))).toFixed(1) + '%');
+    if (left <= 0 && !t.rung) ringTimer(t);
+  }
+}, 500);
+// „Timer 10 Minuten Pizza“, „Pizza Timer 12 Minuten“, „Wecker in einer halben Stunde“
+const ZW = { ein: 1, eine: 1, einen: 1, einer: 1, zwei: 2, drei: 3, vier: 4, fünf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10, elf: 11, zwölf: 12, dreizehn: 13, vierzehn: 14, fünfzehn: 15, sechzehn: 16, siebzehn: 17, achtzehn: 18, neunzehn: 19, zwanzig: 20, fünfundzwanzig: 25, dreißig: 30, vierzig: 40, fünfundvierzig: 45, fünfzig: 50, sechzig: 60, neunzig: 90 };
+function parseTimer(text) {
+  const s2 = ' ' + String(text).toLowerCase().replace(/[.,!?]/g, ' ') + ' ';
+  if (!/\b(timer|wecker|kurzzeit|stell .* auf)\b/.test(s2)) return null;
+  let sec = 0;
+  if (/halben?\s+stunde/.test(s2)) sec += 1800;
+  if (/viertelstunde|viertel\s+stunde/.test(s2)) sec += 900;
+  if (/anderthalb|eineinhalb/.test(s2)) sec += 5400;
+  const re = /(\d+(?:[.,]\d+)?|[a-zäöüß]+)\s*(stunden?|std|minuten?|min|sekunden?|sek|s)\b/g;
+  let m, used = [];
+  while ((m = re.exec(s2))) {
+    const n = /^\d/.test(m[1]) ? parseFloat(m[1].replace(',', '.')) : ZW[m[1]];
+    if (!n) continue;
+    sec += n * (/^st/.test(m[2]) ? 3600 : /^m/.test(m[2]) ? 60 : 1);
+    used.push(m[0]);
+  }
+  if (!sec) return null;
+  let name = s2;
+  for (const u of used) name = name.replace(u, ' ');
+  name = name.replace(/\b(timer|wecker|kurzzeitwecker|stell|stelle|einen|einer|einem|eine|ein|für|auf|in|von|bitte|starten?|mach|halbe|halben|stunde|viertelstunde|anderthalb|eineinhalb)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  return { sec: Math.round(sec), name: name ? name.charAt(0).toUpperCase() + name.slice(1) : '' };
+}
+function timerTile() {
+  const rows = TIMERS.map(t => { const left = t.end - Date.now(); return `<div class="tm-r ${left <= 0 ? 'ring' : ''}"><div class="tm-n">${esc(t.name)}</div><div class="tm-l" data-tml="${t.id}">${fmtLeft(left)}</div><button class="tm-x" data-tmx="${t.id}" aria-label="Timer stoppen">×</button><div class="tm-bar"><i data-tmb="${t.id}" style="width:${Math.max(0, Math.min(100, 100 * (1 - left / t.total))).toFixed(1)}%"></i></div></div>`; }).join('');
+  return `<div class="tile timer"><div class="t-h">Timer</div>${rows ? `<div class="tm-list">${rows}</div>` : ''}
+    <div class="tm-q ${rows ? 'sm' : ''}">${[3, 5, 10, 15, 30].map(m => `<button data-tmq="${m}">${m}<small>min</small></button>`).join('')}<button data-tmc="1" class="tm-c">${I.plus(18)}</button></div></div>`;
+}
+const TM_PRESETS = [['Eier', 7], ['Nudeln', 9], ['Pizza', 12], ['Reis', 20], ['Tee', 4], ['Backofen', 30], ['Fläschchen', 3], ['Mittagsschlaf', 60]];
+function openTimer() {
+  let min = 10, name = '';
+  sheet(`<h2>Neuer Timer</h2>
+    <div class="field"><input id="tmName" placeholder="Name, z. B. Nudeln" autocomplete="off"></div>
+    <div class="chips">${TM_PRESETS.map(([n, m]) => `<button class="chip" data-tmp="${m}" data-tmpn="${esc(n)}">${esc(n)} ${m}′</button>`).join('')}</div>
+    <div class="field" style="margin-top:14px"><label>Dauer</label><div class="qtyrow"><button class="qb" id="tmM5">−5</button><button class="qb" id="tmM1">−</button><input id="tmMin" inputmode="numeric" autocomplete="off"><button class="qb" id="tmP1">+</button><button class="qb" id="tmP5">+5</button></div><p class="note" style="margin-top:6px">Minuten</p></div>
+    <div class="btnrow"><button class="pill" id="tmCancel">Abbrechen</button><button class="pill pri" id="tmGo">Starten</button></div>`);
+  const mi = $('#tmMin'), show = () => mi.value = min;
+  const rd = () => { const v = parseInt(mi.value, 10); if (v > 0) min = Math.min(600, v); };
+  [['#tmM5', -5], ['#tmM1', -1], ['#tmP1', 1], ['#tmP5', 5]].forEach(([id, d]) => $(id).onclick = () => { rd(); min = Math.max(1, Math.min(600, min + d)); show(); });
+  $$('[data-tmp]').forEach(b => b.onclick = () => { min = +b.dataset.tmp; $('#tmName').value = b.dataset.tmpn; show(); });
+  $('#tmCancel').onclick = closeSheet;
+  $('#tmGo').onclick = () => { rd(); closeSheet(); addTimer(min * 60, $('#tmName').value.trim()); };
+  show();
+}
+
+// ---------- Familienkalender (geheime iCal-Adressen, z. B. Google Kalender) ----------
+let CALS = LS.get('cals', []);
+let CALC = LS.get('calcache', { ts: 0, ev: [], err: '' });
+const CAL_COLORS = ['#1D4F91', '#2B8A9A', '#B7832F', '#9C4F78', '#4F63A8', '#2E8B6A'];
+let calBusy = false;
+async function loadCal(force) {
+  if (!CALS.length || calBusy || (!force && Date.now() - CALC.ts < 15 * 60000)) return;
+  calBusy = true;
+  const from = new Date(now()); from.setHours(0, 0, 0, 0);
+  const to = new Date(from.getTime() + 8 * 86400000);
+  let ev = [], err = '';
+  for (let i = 0; i < CALS.length; i++) {
+    const c = CALS[i];
+    try { const txt = await http(c.url.replace(/^webcal:/, 'https:')); ev = ev.concat(parseICS(txt, from, to).map(e => Object.assign(e, { cal: c.name, col: c.color || CAL_COLORS[i % CAL_COLORS.length] }))); }
+    catch (e) { err = AND ? `„${c.name}“ nicht erreichbar` : 'Kalender werden nur in der Android-App geladen'; }
+  }
+  ev.sort((a, b) => a.s - b.s);
+  CALC = { ts: Date.now(), ev, err }; LS.set('calcache', CALC);
+  calBusy = false;
+  if (S.hub) renderHub();
+}
+function icsDate(v, params) {
+  const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(v.trim());
+  if (!m) return null;
+  if (!m[4]) return { t: new Date(+m[1], m[2] - 1, +m[3]).getTime(), allDay: true };
+  if (m[7]) return { t: Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]), allDay: false };
+  // TZID oder schwebende Zeit: als Ortszeit lesen (Familie lebt in Europe/Berlin)
+  return { t: new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime(), allDay: false };
+}
+function parseICS(text, from, to) {
+  const lines = text.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '').split(/\r?\n/);
+  const evs = [], overrides = {};
+  let cur = null;
+  for (const ln of lines) {
+    if (ln === 'BEGIN:VEVENT') { cur = { ex: [] }; continue; }
+    if (ln === 'END:VEVENT') { if (cur) evs.push(cur); cur = null; continue; }
+    if (!cur) continue;
+    const i = ln.indexOf(':'); if (i < 0) continue;
+    const key = ln.slice(0, i), val = ln.slice(i + 1), name = key.split(';')[0];
+    if (name === 'SUMMARY') cur.sum = val.replace(/\\,/g, ',').replace(/\;/g, ';').replace(/\\n/gi, ' ').replace(/\\\\/g, '\\');
+    else if (name === 'DTSTART') cur.ds = icsDate(val, key);
+    else if (name === 'DTEND') cur.de = icsDate(val, key);
+    else if (name === 'RRULE') cur.rr = Object.fromEntries(val.split(';').map(x => x.split('=')));
+    else if (name === 'EXDATE') val.split(',').forEach(x => { const d = icsDate(x, key); if (d) cur.ex.push(d.t); });
+    else if (name === 'RECURRENCE-ID') cur.rid = icsDate(val, key);
+    else if (name === 'UID') cur.uid = val;
+    else if (name === 'STATUS') cur.st = val;
+  }
+  for (const e of evs) if (e.rid && e.uid) (overrides[e.uid] = overrides[e.uid] || []).push(e.rid.t);
+  const out = [], F = from.getTime(), T = to.getTime();
+  const push = (e, s2) => {
+    const len = e.de ? e.de.t - e.ds.t : (e.ds.allDay ? 86400000 : 3600000);
+    if (s2 + len <= F || s2 >= T) return;
+    out.push({ s: s2, e: s2 + len, allDay: e.ds.allDay, t: e.sum || '(ohne Titel)' });
+  };
+  const DOW = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
+  for (const e of evs) {
+    if (!e.ds || e.st === 'CANCELLED') continue;
+    if (!e.rr || e.rid) { push(e, e.ds.t); continue; }
+    const r = e.rr, iv = +(r.INTERVAL || 1), cnt = r.COUNT ? +r.COUNT : 1e9;
+    const until = r.UNTIL ? icsDate(r.UNTIL).t : 1e15;
+    const skip = new Set(e.ex.concat(overrides[e.uid] || []));
+    const base = new Date(e.ds.t);
+    let n = 0, guard = 0;
+    const emit = d => { const t = d.getTime(); if (t > until || n >= cnt) return false; n++; if (!skip.has(t)) push(e, t); return t < T; };
+    if (r.FREQ === 'WEEKLY') {
+      const days = r.BYDAY ? r.BYDAY.split(',').map(x => DOW[x.slice(-2)]) : [base.getDay()];
+      const wk = new Date(base); wk.setDate(wk.getDate() - wk.getDay());
+      for (let w = 0; guard++ < 3000; w += iv) {
+        let go = true;
+        for (const dd of days.sort()) {
+          const d = new Date(wk); d.setDate(wk.getDate() + w * 7 + dd); d.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+          if (d < base) continue;
+          if (!emit(d)) { go = false; break; }
+        }
+        if (!go) break;
+      }
+    } else {
+      for (let k = 0; guard++ < 5000; k += iv) {
+        const d = new Date(base);
+        if (r.FREQ === 'DAILY') d.setDate(base.getDate() + k);
+        else if (r.FREQ === 'MONTHLY') { d.setDate(1); d.setMonth(base.getMonth() + k); if (r.BYDAY && /^-?\d/.test(r.BYDAY)) { const nth = parseInt(r.BYDAY, 10), wd = DOW[r.BYDAY.slice(-2)]; if (nth > 0) { while (d.getDay() !== wd) d.setDate(d.getDate() + 1); d.setDate(d.getDate() + (nth - 1) * 7); } else { d.setMonth(d.getMonth() + 1, 0); while (d.getDay() !== wd) d.setDate(d.getDate() - 1); } } else d.setDate(Math.min(base.getDate(), new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); }
+        else if (r.FREQ === 'YEARLY') d.setFullYear(base.getFullYear() + k);
+        else { push(e, e.ds.t); break; }
+        if (!emit(d)) break;
+      }
+    }
+  }
+  return out;
+}
+function calTile() {
+  loadCal();
+  if (!CALS.length) return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-empty"><p>Google-Kalender verbinden: geheime iCal-Adresse in den Einstellungen eintragen.</p><button class="pill" data-open-settings="cal">Kalender verbinden</button></div></div>`;
+  const t0 = new Date(now()); t0.setHours(0, 0, 0, 0);
+  const evs = CALC.ev.filter(e => e.e > Date.now()).slice(0, 12);
+  let h = '', lastDay = '';
+  for (const e of evs) {
+    const d = new Date(e.s), day = ymd(d < t0 ? t0 : d);
+    if (day !== lastDay) { h += `<div class="cal-d">${esc(relDay(day) === 'heute' ? 'Heute' : relDay(day) === 'morgen' ? 'Morgen' : dayLong(day))}</div>`; lastDay = day; }
+    const live = !e.allDay && e.s <= Date.now() && e.e > Date.now();
+    h += `<div class="cal-r ${live ? 'live' : ''}" style="--cc:${e.col}"><span class="cal-t">${e.allDay ? 'ganztägig' : hm(d)}</span><b>${esc(e.t)}</b></div>`;
+  }
+  return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten 7 Tagen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : ''}</div>`;
+}
+
+// ---------- Home Assistant ----------
+let HA = LS.get('ha', { url: '', token: '', ents: [], bell: '', cam: '' });
+let HAS = {}, haBusy = false, haTs = 0, haErr = '', bellSeen = LS.get('ha-bell', '');
+const HA_DOM = ['light', 'switch', 'cover', 'climate', 'scene', 'script', 'fan', 'lock', 'input_boolean', 'media_player'];
+const haBase = () => HA.url.replace(/\/+$/, '');
+const haHdr = () => ({ Authorization: 'Bearer ' + HA.token, 'Content-Type': 'application/json' });
+async function loadHA(force) {
+  if (!HA.url || !HA.token || haBusy || (!force && Date.now() - haTs < 8000)) return;
+  haBusy = true; haTs = Date.now();
+  try {
+    const all = await getJSON(haBase() + '/api/states', { headers: haHdr() });
+    const keep = new Set(HA.ents.concat([HA.bell, HA.cam]).filter(Boolean));
+    const prev = HAS; HAS = {};
+    for (const st of all) if (keep.has(st.entity_id)) HAS[st.entity_id] = st;
+    haErr = '';
+    // Türklingel
+    const b = HA.bell && HAS[HA.bell];
+    if (b) {
+      const key = b.entity_id.startsWith('event.') ? b.state : (b.state === 'on' ? b.last_changed : '');
+      if (key && key !== bellSeen && key !== 'unknown' && key !== 'unavailable') {
+        const fresh = Date.now() - Date.parse(b.entity_id.startsWith('event.') ? b.state : b.last_changed) < 90000;
+        bellSeen = key; LS.set('ha-bell', key);
+        if (fresh && prev && Object.keys(prev).length) ringDoor();
+      }
+    }
+  } catch (e) { haErr = e.status === 401 ? 'Home Assistant: Token ungültig' : 'Home Assistant nicht erreichbar'; }
+  haBusy = false;
+  if (S.hub) renderHub();
+}
+async function haCall(domain, service, data) {
+  try { await http(`${haBase()}/api/services/${domain}/${service}`, { method: 'POST', headers: haHdr(), body: JSON.stringify(data) }); }
+  catch (e) { toast('Home Assistant hat nicht reagiert'); }
+  setTimeout(() => loadHA(true), 700);
+}
+const haName = st => (st.attributes && st.attributes.friendly_name) || st.entity_id;
+function haTap(id) {
+  const st = HAS[id]; if (!st) return;
+  const d = id.split('.')[0];
+  if (d === 'scene' || d === 'script') return haCall(d, 'turn_on', { entity_id: id });
+  if (d === 'lock') return haCall('lock', st.state === 'locked' ? 'unlock' : 'lock', { entity_id: id });
+  if (d === 'cover') return haCall('cover', 'toggle', { entity_id: id });
+  if (d === 'media_player') return haCall('media_player', 'media_play_pause', { entity_id: id });
+  st.state = st.state === 'on' ? 'off' : 'on'; renderHub(); vib(10);
+  return haCall('homeassistant', 'toggle', { entity_id: id });
+}
+function haTemp(id, delta) {
+  const st = HAS[id]; if (!st) return;
+  const cur = +(st.attributes.temperature || 20) + delta;
+  st.attributes.temperature = Math.round(cur * 2) / 2; renderHub();
+  clearTimeout(haTemp.t); haTemp.t = setTimeout(() => haCall('climate', 'set_temperature', { entity_id: id, temperature: st.attributes.temperature }), 900);
+}
+const HA_IC = {
+  light: s => ic('<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>', s),
+  switch: s => ic('<rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>', s),
+  input_boolean: s => ic('<rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>', s),
+  fan: s => ic('<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 3 2 1 4l-3 3M14 12c4 0 7 1 7 4 0 2-2 3-4 1l-3-3M12 14c0 4-1 7-4 7-2 0-3-2-1-4l3-3M10 12c-4 0-7-1-7-4 0-2 2-3 4-1l3 3"/>', s),
+  cover: s => ic('<path d="M4 4h16v16H4z"/><path d="M4 9h16M4 14h16"/>', s),
+  climate: s => ic('<path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/>', s),
+  scene: s => ic('<path d="M12 3l2.4 5 5.6.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9 5.6-.8z"/>', s),
+  script: s => ic('<path d="M8 5l11 7-11 7z"/>', s),
+  lock: s => ic('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', s),
+  media_player: s => ic('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>', s),
+};
+function haTile() {
+  loadHA();
+  if (!HA.url || !HA.token) return `<div class="tile ha"><div class="t-h">Zuhause</div><div class="cal-empty"><p>Home Assistant verbinden: Adresse und Token in den Einstellungen.</p><button class="pill" data-open-settings="ha">Verbinden</button></div></div>`;
+  const items = HA.ents.map(id => {
+    const st = HAS[id], d = id.split('.')[0];
+    if (!st) return `<div class="ha-b off"><span class="ha-i">${(HA_IC[d] || HA_IC.switch)(22)}</span><b>${esc(id.split('.')[1])}</b><small>–</small></div>`;
+    if (d === 'climate') {
+      const a = st.attributes || {};
+      return `<div class="ha-b clim ${st.state !== 'off' ? 'on' : ''}"><span class="ha-i">${HA_IC.climate(22)}</span><b>${esc(haName(st))}</b><small>${a.current_temperature != null ? String(a.current_temperature).replace('.', ',') + '° jetzt' : esc(st.state)}</small>
+        <div class="ha-t"><button data-hat="${esc(id)}" data-d="-0.5">−</button><span>${a.temperature != null ? String(a.temperature).replace('.', ',') + '°' : '–'}</span><button data-hat="${esc(id)}" data-d="0.5">+</button></div></div>`;
+    }
+    const on = ['on', 'open', 'unlocked', 'playing', 'opening'].includes(st.state);
+    const lbl = { on: 'An', off: 'Aus', open: 'Offen', closed: 'Zu', locked: 'Verriegelt', unlocked: 'Offen', playing: 'Spielt', paused: 'Pause', opening: 'Öffnet', closing: 'Schließt', unavailable: 'Offline' }[st.state] || (d === 'scene' || d === 'script' ? 'Start' : st.state);
+    return `<button class="ha-b ${on ? 'on' : ''} ${st.state === 'unavailable' ? 'na' : ''}" data-ha="${esc(id)}"><span class="ha-i">${(HA_IC[d] || HA_IC.switch)(22)}</span><b>${esc(haName(st))}</b><small>${esc(lbl)}</small></button>`;
+  }).join('');
+  return `<div class="tile ha"><div class="t-h">Zuhause</div><div class="ha-grid">${items || '<p class="cal-none">Noch keine Geräte gewählt.</p>'}</div>${haErr ? `<div class="cal-err">${esc(haErr)}</div>` : ''}</div>`;
+}
+let doorTimer = null;
+async function ringDoor() {
+  chime('bell'); vib(300); S.nightOff = Date.now() + 90000; renderNight();
+  let el = $('#door'); if (!el) { el = document.createElement('div'); el.id = 'door'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="dr-in"><div class="dr-h">Es klingelt</div><div class="dr-img"><img id="drImg" alt=""></div><button class="pill pri" id="drClose">Schließen</button></div>`;
+  el.classList.add('on');
+  const stop = Date.now() + 75000;
+  const snap = async () => {
+    if (!HA.cam || !el.classList.contains('on') || Date.now() > stop) { clearInterval(doorTimer); if (Date.now() > stop) el.classList.remove('on'); return; }
+    try { const b = await http(`${haBase()}/api/camera_proxy/${HA.cam}?t=${Date.now()}`, { headers: { Authorization: 'Bearer ' + HA.token }, b64: true }); const im = $('#drImg'); if (im) im.src = 'data:image/jpeg;base64,' + b; } catch (e) { }
+  };
+  clearInterval(doorTimer); snap(); doorTimer = setInterval(snap, 2000);
+  $('#drClose').onclick = () => { el.classList.remove('on'); clearInterval(doorTimer); };
+}
+async function openHA() {
+  sheet(`<h2>Home Assistant</h2>
+    <div class="field"><label>Adresse</label><input id="haUrl" placeholder="http://homeassistant.local:8123" value="${esc(HA.url)}" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
+    <div class="field"><label>Langlebiger Zugriffstoken</label><input id="haTok" placeholder="Token einfügen" value="${esc(HA.token)}" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
+    <p class="note">In Home Assistant: Profil (unten links) → Sicherheit → „Langlebige Zugriffstoken“ → Token erstellen. Der Token bleibt nur auf diesem Gerät.</p>
+    <div class="btnrow"><button class="pill pri" id="haGo">Verbinden und Geräte laden</button></div><div id="haPick"></div>`);
+  $('#haGo').onclick = async () => {
+    const url = $('#haUrl').value.trim().replace(/\/+$/, ''), token = $('#haTok').value.trim();
+    if (!/^https?:\/\//.test(url) || token.length < 20) return toast('Adresse mit http:// und kompletten Token eingeben');
+    try { if (AND && AND.allowHost) AND.allowHost(new URL(url).hostname); } catch (e) { }
+    $('#haGo').textContent = 'Verbinde …';
+    let all;
+    try { all = await getJSON(url + '/api/states', { headers: { Authorization: 'Bearer ' + token } }); }
+    catch (e) { $('#haGo').textContent = 'Verbinden und Geräte laden'; return toast(e.status === 401 ? 'Token ungültig' : (AND ? 'Home Assistant nicht erreichbar' : 'Nur in der Android-App möglich')); }
+    $('#haGo').textContent = 'Verbunden ✓';
+    const pick = all.filter(s2 => HA_DOM.includes(s2.entity_id.split('.')[0])).sort((a, b) => a.entity_id.localeCompare(b.entity_id));
+    const bells = all.filter(s2 => /^(binary_sensor|event)\./.test(s2.entity_id) && /klingel|ring|door|bell|tür/i.test(s2.entity_id + haName(s2)));
+    const bellsAll = bells.length ? bells : all.filter(s2 => /^(binary_sensor|event)\./.test(s2.entity_id));
+    const cams = all.filter(s2 => s2.entity_id.startsWith('camera.'));
+    const sel = new Set(HA.ents);
+    $('#haPick').innerHTML = `<div class="field"><label>Geräte auf dem Hub (${pick.length})</label><div class="ha-pick">${pick.map(s2 => `<label class="ha-pk"><input type="checkbox" value="${esc(s2.entity_id)}" ${sel.has(s2.entity_id) ? 'checked' : ''}><span>${esc(haName(s2))}<small>${esc(s2.entity_id)}</small></span></label>`).join('')}</div></div>
+      <div class="field"><label>Türklingel (optional)</label><select id="haBell"><option value="">keine</option>${bellsAll.map(s2 => `<option value="${esc(s2.entity_id)}" ${HA.bell === s2.entity_id ? 'selected' : ''}>${esc(haName(s2))}</option>`).join('')}</select></div>
+      <div class="field"><label>Kamera für die Klingel</label><select id="haCam"><option value="">keine</option>${cams.map(s2 => `<option value="${esc(s2.entity_id)}" ${HA.cam === s2.entity_id ? 'selected' : ''}>${esc(haName(s2))}</option>`).join('')}</select></div>
+      <div class="btnrow"><button class="pill pri" id="haSave">Speichern</button></div>`;
+    $('#haSave').onclick = () => {
+      HA = { url, token, ents: $$('#haPick input[type=checkbox]:checked').map(x => x.value).slice(0, 12), bell: $('#haBell').value, cam: $('#haCam').value };
+      LS.set('ha', HA); closeSheet(); loadHA(true); toast('Home Assistant verbunden');
+    };
+  };
+}
+function openCals() {
+  sheet(`<h2>Familienkalender</h2>
+    <div id="calList">${CALS.map((c, i) => `<div class="card row-card"><span class="cal-dot" style="background:${c.color || CAL_COLORS[i % CAL_COLORS.length]}"></span><div class="grow"><h3>${esc(c.name)}</h3><div class="line">${esc(c.url.slice(0, 48))}…</div></div><button class="chip" data-calrm="${i}">Entfernen</button></div>`).join('') || '<p class="note">Noch kein Kalender verbunden.</p>'}</div>
+    <div class="field"><label>Name</label><input id="calName" placeholder="z. B. Daniel, Familie" autocomplete="off"></div>
+    <div class="field"><label>Geheime Adresse im iCal-Format</label><input id="calUrl" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
+    <p class="note">Google Kalender im Browser → Einstellungen → links den Kalender wählen → „Kalender integrieren“ → „Geheime Adresse im iCal-Format“ kopieren. Die Adresse bleibt nur auf diesem Gerät.</p>
+    <div class="btnrow"><button class="pill" id="calClose">Fertig</button><button class="pill pri" id="calAdd">Hinzufügen</button></div>`);
+  $('#calClose').onclick = closeSheet;
+  $$('[data-calrm]').forEach(b => b.onclick = () => { CALS.splice(+b.dataset.calrm, 1); LS.set('cals', CALS); CALC.ts = 0; openCals(); loadCal(true); });
+  $('#calAdd').onclick = () => {
+    const url = $('#calUrl').value.trim(), name = $('#calName').value.trim() || 'Kalender ' + (CALS.length + 1);
+    if (!/^(https|webcal):\/\/.+/.test(url)) return toast('Bitte die komplette Adresse einfügen');
+    CALS.push({ name, url, color: CAL_COLORS[CALS.length % CAL_COLORS.length] }); LS.set('cals', CALS); CALC.ts = 0; loadCal(true); openCals();
+  };
 }
 
 // ---------- Heute erledigt (für Hub und Fortschritt) ----------
@@ -745,16 +1179,24 @@ function renderHub() {
       ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Tonnen sind draußen</button>` : ''}</div>`;
   } else muell = `<div class="tile muell"><div class="t-h">Müllabfuhr</div><div class="m-what" style="margin-top:auto">Keine Termine eingetragen</div></div>`;
 
+  const keep = {}; ['.t-list', '.fl-cards', '.cal-list', '.ha-grid'].forEach(k => { const el = $('#hub ' + k); if (el) keep[k] = el.scrollTop; });
+  const w = wxNow();
   $('#hub').innerHTML = `
   <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : esc(dayLong(t0))}</div></div>
-      <div class="t-ring">${ring(pct, 70, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
+      <div class="t-ring">${ring(pct, 64, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
     <div class="t-list">${tl}</div>
     <div class="t-add">${AND && AND.listen ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button></div></div>
-  <div class="tile clockt"><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div><div class="c-g">${esc(greet())}</div>
-    <button class="ibtn gear" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div>
-  ${weatherTile()}
+  <div class="tile cw ${w ? 'wx-' + (w.day ? wxKind(w.code) : 'night') : 'wx-cloud'}">
+    <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div></div><button class="ibtn gear" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div>
+    ${w ? `<div class="cw-wx"><div class="wx-ic">${wxIcon(w.code, w.day, 72)}</div><div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${esc(WXT[w.code] || '')}</div></div>
+      <div class="wx-side"><div><b>${deg(w.max)}</b> / ${deg(w.min)}</div><div>Regen ${w.rain != null ? w.rain : 0} %</div></div></div>
+      <div class="wx-hours">${w.hours.slice(0, 3).map(h => `<div><span>${h.t}</span>${wxIcon(h.code, h.day, 26)}<b>${deg(h.temp)}</b></div>`).join('')}${w.tomorrow ? `<div class="wx-tm"><span>Morgen</span>${wxIcon(w.tomorrow.code, 1, 26)}<b>${deg(w.tomorrow.max)}</b></div>` : ''}</div>` : '<div class="wx-wait">Wetter wird geladen …</div>'}</div>
+  ${timerTile()}
   ${muell}
+  ${calTile()}
+  ${haTile()}
   ${fleetTile()}`;
+  for (const k in keep) { const el = $('#hub ' + k); if (el) el.scrollTop = keep[k]; }
   renderNight();
 }
 function isNight() { const h = now().getHours(); return h >= 21 || h < 6; }
@@ -930,7 +1372,7 @@ function openAdd(pre) {
   $('#qChips').addEventListener('click', e => { const b = e.target.closest('[data-area]'); if (b) { forced = b.dataset.area; upd(); inp.focus(); } });
   $('#qPers').addEventListener('click', e => { const b = e.target.closest('[data-qp]'); if (b) { fp = b.dataset.qp; upd(); inp.focus(); } });
   $('#qSugg').addEventListener('click', e => { const b = e.target.closest('[data-qsug]'); if (b) { addEinkauf(b.dataset.qsug); upd(); } });
-  const done = () => { if (!inp.value.trim()) return closeSheet(); saveParsed(p); closeSheet(); };
+  const done = () => { if (!inp.value.trim()) return closeSheet(); const tmr = parseTimer(inp.value); closeSheet(); if (tmr) return addTimer(tmr.sec, tmr.name); saveParsed(p); };
   $('#qGo').onclick = done;
   upd();
   setTimeout(() => inp.focus(), 80);
@@ -1026,6 +1468,7 @@ function openSettings() {
     <div class="field"><label>Anzeige</label><div class="seg">
       <button class="chip ${S.hub ? 'on' : ''}" id="sHub">Tablet-Hub</button>
       ${[['auto', 'Design automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, n]) => `<button class="chip ${theme === k ? 'on' : ''}" data-theme="${k}">${n}</button>`).join('')}</div></div>
+    <div class="field"><label>Tablet-Hub</label><div class="chips"><button class="chip" id="sCal">Familienkalender${CALS.length ? ' (' + CALS.length + ')' : ''}</button><button class="chip" id="sHA">Home Assistant${HA.url ? ' ✓' : ''}</button></div></div>
     <div class="field"><label>Wetter-Ort (Tablet-Hub)</label><div class="inp"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo">${I.send(22)}</button></div></div>
     <div class="field"><label>Reihenfolge im Laden</label><div class="note">Lernt beim Einkaufen mit: Was du zuerst abhakst, steht beim nächsten Mal oben. Je Markt eigene Reihenfolge.</div>
       <div class="chips"><button class="chip" id="sOrder">Reihenfolge für ${esc(S.store)} zurücksetzen</button></div></div>
@@ -1047,6 +1490,8 @@ function openSettings() {
     } catch (e) { toast('Keine Verbindung'); }
   };
   $('#sWxGo').onclick = wxSet;
+  $('#sCal').onclick = openCals;
+  $('#sHA').onclick = openHA;
   $('#sWx').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wxSet(); } });
   $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); LS.set('order-manual-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
   $$('[data-sstore]').forEach(b => b.onclick = () => { S.store = b.dataset.sstore; LS.set('store', S.store); openSettings(); render(); });
@@ -1141,6 +1586,14 @@ document.addEventListener('click', e => {
   if (t.closest('#hubAdd')) return openAdd('');
   if (t.closest('#hubMic')) return listen('hub');
   if (t.closest('#hubGear')) return openSettings();
+  const tq = t.closest('[data-tmq]'); if (tq) return addTimer(+tq.dataset.tmq * 60, tq.dataset.tmq + ' Minuten');
+  if (t.closest('[data-tmc]')) return openTimer();
+  const tx = t.closest('[data-tmx]'); if (tx) return stopTimer(tx.dataset.tmx);
+  const ao = t.closest('[data-al-off]'); if (ao) return alarmOff(ao.dataset.alOff);
+  const as = t.closest('[data-al-snooze]'); if (as) { const tm = TIMERS.find(x => x.id === as.dataset.alSnooze); alarmOff(); if (tm) { tm.end = Date.now() + 60000; tm.total = 60000; tm.rung = false; LS.set('timers', TIMERS); renderHub(); } return; }
+  const hb = t.closest('[data-ha]'); if (hb) return haTap(hb.dataset.ha);
+  const ht = t.closest('[data-hat]'); if (ht) return haTemp(ht.dataset.hat, +ht.dataset.d);
+  const os = t.closest('[data-open-settings]'); if (os) return os.dataset.openSettings === 'ha' ? openHA() : openCals();
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
@@ -1258,6 +1711,8 @@ window.onSpeechFail = () => toast('Keine Spracherkennung gefunden. Bitte die Goo
 window.onSpeech = text => {
   if (!text) return;
   if (micTarget === 'hub') {
+    const tmr = parseTimer(text);
+    if (tmr) return addTimer(tmr.sec, tmr.name);
     // Tablet-Hub: Gesagtes direkt speichern, mit Rückgängig
     const p = parseInput(text);
     const before = S.tasks.length;
