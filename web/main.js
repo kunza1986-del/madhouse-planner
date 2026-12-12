@@ -518,11 +518,22 @@ async function keepAwake(on) {
   if (on === awake) return;
   awake = on;
   if (AND && AND.keepScreenOn) { AND.keepScreenOn(on); return; }
-  try {
-    if (on && navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen');
-    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
-  } catch (e) { }
+  await wakeSet(on);
 }
+async function wakeSet(on) {
+  try {
+    if (on && navigator.wakeLock && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) { const l = wakeLock; wakeLock = null; await l.release(); }
+  } catch (e) { wakeLock = null; }
+}
+// iPhone und Browser geben die Sperre beim Wechsel in den Hintergrund frei: beim Zurückkommen neu anfordern
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && awake && !AND) wakeSet(true);
+});
+// Manche Safari-Versionen verlangen eine Berührung: bei jedem Tippen nachholen, falls sie fehlt
+document.addEventListener('pointerdown', () => { if (awake && !AND && !wakeLock) wakeSet(true); }, { passive: true });
 
 // ---------- Einkaufen ----------
 function addEinkauf(text, silent) {
