@@ -419,8 +419,6 @@ function renderHeute() {
   if (morgen.length) h += `<div class="sec">Morgen</div><div class="list">${morgen.map(x => itemHTML(x, { sub: dueOf(x).time ? dueOf(x).time + ' Uhr' : '' })).join('')}</div>`;
   const offen = undated().filter(pFilter);
   if (offen.length) h += `<div class="sec">Ohne Datum</div><div class="list">${offen.map(x => itemHTML(x, { sub: '' })).join('')}</div>`;
-  const fertig = S.tasks.filter(x => isAufgabe(x) && dailyDone(x)).filter(pFilter);
-  if (fertig.length) h += `<div class="sec">Heute schon erledigt</div><div class="list">${fertig.map(x => `<div class="it done"><span class="okc">${I.check(16)}</span><div class="tx"><b>${esc(x.content)}</b><small>täglich · morgen wieder</small></div></div>`).join('')}</div>`;
   h += `<button class="card" style="display:block;width:100%;text-align:left" data-go="einkauf"><h3><span style="color:var(--einkauf)">${I.einkauf(20)}</span>Einkauf · ${einkauf.length} ${einkauf.length === 1 ? 'Artikel' : 'Artikel'}</h3>
     <div class="line">${einkauf.length ? esc(joinDe(einkauf.slice(0, 3).map(x => x.content)) + (einkauf.length > 3 ? ` und ${einkauf.length - 3} weitere` : '')) : 'Liste ist leer'}</div></button>`;
   $('#s-heute').innerHTML = h;
@@ -968,130 +966,6 @@ function calTile() {
   return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten 7 Tagen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : ''}</div>`;
 }
 
-// ---------- Home Assistant ----------
-let HA = LS.get('ha', { url: '', token: '', ents: [], bell: '', cam: '' });
-let HAS = {}, haBusy = false, haTs = 0, haErr = '', bellSeen = LS.get('ha-bell', '');
-const HA_DOM = ['light', 'switch', 'cover', 'climate', 'scene', 'script', 'fan', 'lock', 'input_boolean', 'media_player'];
-const haBase = () => HA.url.replace(/\/+$/, '');
-const haHdr = () => ({ Authorization: 'Bearer ' + HA.token, 'Content-Type': 'application/json' });
-async function loadHA(force) {
-  if (!HA.url || !HA.token || haBusy || (!force && Date.now() - haTs < 8000)) return;
-  haBusy = true; haTs = Date.now();
-  try {
-    const all = await getJSON(haBase() + '/api/states', { headers: haHdr() });
-    const keep = new Set(HA.ents.concat([HA.bell, HA.cam]).filter(Boolean));
-    const prev = HAS; HAS = {};
-    for (const st of all) if (keep.has(st.entity_id)) HAS[st.entity_id] = st;
-    haErr = '';
-    // Türklingel
-    const b = HA.bell && HAS[HA.bell];
-    if (b) {
-      const key = b.entity_id.startsWith('event.') ? b.state : (b.state === 'on' ? b.last_changed : '');
-      if (key && key !== bellSeen && key !== 'unknown' && key !== 'unavailable') {
-        const fresh = Date.now() - Date.parse(b.entity_id.startsWith('event.') ? b.state : b.last_changed) < 90000;
-        bellSeen = key; LS.set('ha-bell', key);
-        if (fresh && prev && Object.keys(prev).length) ringDoor();
-      }
-    }
-  } catch (e) { haErr = e.status === 401 ? 'Home Assistant: Token ungültig' : 'Home Assistant nicht erreichbar'; }
-  haBusy = false;
-  if (S.hub) renderHub();
-}
-async function haCall(domain, service, data) {
-  try { await http(`${haBase()}/api/services/${domain}/${service}`, { method: 'POST', headers: haHdr(), body: JSON.stringify(data) }); }
-  catch (e) { toast('Home Assistant hat nicht reagiert'); }
-  setTimeout(() => loadHA(true), 700);
-}
-const haName = st => (st.attributes && st.attributes.friendly_name) || st.entity_id;
-function haTap(id) {
-  const st = HAS[id]; if (!st) return;
-  const d = id.split('.')[0];
-  if (d === 'scene' || d === 'script') return haCall(d, 'turn_on', { entity_id: id });
-  if (d === 'lock') return haCall('lock', st.state === 'locked' ? 'unlock' : 'lock', { entity_id: id });
-  if (d === 'cover') return haCall('cover', 'toggle', { entity_id: id });
-  if (d === 'media_player') return haCall('media_player', 'media_play_pause', { entity_id: id });
-  st.state = st.state === 'on' ? 'off' : 'on'; renderHub(); vib(10);
-  return haCall('homeassistant', 'toggle', { entity_id: id });
-}
-function haTemp(id, delta) {
-  const st = HAS[id]; if (!st) return;
-  const cur = +(st.attributes.temperature || 20) + delta;
-  st.attributes.temperature = Math.round(cur * 2) / 2; renderHub();
-  clearTimeout(haTemp.t); haTemp.t = setTimeout(() => haCall('climate', 'set_temperature', { entity_id: id, temperature: st.attributes.temperature }), 900);
-}
-const HA_IC = {
-  light: s => ic('<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>', s),
-  switch: s => ic('<rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>', s),
-  input_boolean: s => ic('<rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>', s),
-  fan: s => ic('<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 3 2 1 4l-3 3M14 12c4 0 7 1 7 4 0 2-2 3-4 1l-3-3M12 14c0 4-1 7-4 7-2 0-3-2-1-4l3-3M10 12c-4 0-7-1-7-4 0-2 2-3 4-1l3 3"/>', s),
-  cover: s => ic('<path d="M4 4h16v16H4z"/><path d="M4 9h16M4 14h16"/>', s),
-  climate: s => ic('<path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/>', s),
-  scene: s => ic('<path d="M12 3l2.4 5 5.6.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9 5.6-.8z"/>', s),
-  script: s => ic('<path d="M8 5l11 7-11 7z"/>', s),
-  lock: s => ic('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', s),
-  media_player: s => ic('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>', s),
-};
-function haTile() {
-  loadHA();
-  if (!HA.url || !HA.token) return `<div class="tile ha"><div class="t-h">Zuhause</div><div class="cal-empty"><p>Home Assistant verbinden: Adresse und Token in den Einstellungen.</p><button class="pill" data-open-settings="ha">Verbinden</button></div></div>`;
-  const items = HA.ents.map(id => {
-    const st = HAS[id], d = id.split('.')[0];
-    if (!st) return `<div class="ha-b off"><span class="ha-i">${(HA_IC[d] || HA_IC.switch)(22)}</span><b>${esc(id.split('.')[1])}</b><small>–</small></div>`;
-    if (d === 'climate') {
-      const a = st.attributes || {};
-      return `<div class="ha-b clim ${st.state !== 'off' ? 'on' : ''}"><span class="ha-i">${HA_IC.climate(22)}</span><b>${esc(haName(st))}</b><small>${a.current_temperature != null ? String(a.current_temperature).replace('.', ',') + '° jetzt' : esc(st.state)}</small>
-        <div class="ha-t"><button data-hat="${esc(id)}" data-d="-0.5">−</button><span>${a.temperature != null ? String(a.temperature).replace('.', ',') + '°' : '–'}</span><button data-hat="${esc(id)}" data-d="0.5">+</button></div></div>`;
-    }
-    const on = ['on', 'open', 'unlocked', 'playing', 'opening'].includes(st.state);
-    const lbl = { on: 'An', off: 'Aus', open: 'Offen', closed: 'Zu', locked: 'Verriegelt', unlocked: 'Offen', playing: 'Spielt', paused: 'Pause', opening: 'Öffnet', closing: 'Schließt', unavailable: 'Offline' }[st.state] || (d === 'scene' || d === 'script' ? 'Start' : st.state);
-    return `<button class="ha-b ${on ? 'on' : ''} ${st.state === 'unavailable' ? 'na' : ''}" data-ha="${esc(id)}"><span class="ha-i">${(HA_IC[d] || HA_IC.switch)(22)}</span><b>${esc(haName(st))}</b><small>${esc(lbl)}</small></button>`;
-  }).join('');
-  return `<div class="tile ha"><div class="t-h">Zuhause</div><div class="ha-grid">${items || '<p class="cal-none">Noch keine Geräte gewählt.</p>'}</div>${haErr ? `<div class="cal-err">${esc(haErr)}</div>` : ''}</div>`;
-}
-let doorTimer = null;
-async function ringDoor() {
-  chime('bell'); vib(300); S.nightOff = Date.now() + 90000; renderNight();
-  let el = $('#door'); if (!el) { el = document.createElement('div'); el.id = 'door'; document.body.appendChild(el); }
-  el.innerHTML = `<div class="dr-in"><div class="dr-h">Es klingelt</div><div class="dr-img"><img id="drImg" alt=""></div><button class="pill pri" id="drClose">Schließen</button></div>`;
-  el.classList.add('on');
-  const stop = Date.now() + 75000;
-  const snap = async () => {
-    if (!HA.cam || !el.classList.contains('on') || Date.now() > stop) { clearInterval(doorTimer); if (Date.now() > stop) el.classList.remove('on'); return; }
-    try { const b = await http(`${haBase()}/api/camera_proxy/${HA.cam}?t=${Date.now()}`, { headers: { Authorization: 'Bearer ' + HA.token }, b64: true }); const im = $('#drImg'); if (im) im.src = 'data:image/jpeg;base64,' + b; } catch (e) { }
-  };
-  clearInterval(doorTimer); snap(); doorTimer = setInterval(snap, 2000);
-  $('#drClose').onclick = () => { el.classList.remove('on'); clearInterval(doorTimer); };
-}
-async function openHA() {
-  sheet(`<h2>Home Assistant</h2>
-    <div class="field"><label>Adresse</label><input id="haUrl" placeholder="http://homeassistant.local:8123" value="${esc(HA.url)}" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
-    <div class="field"><label>Langlebiger Zugriffstoken</label><input id="haTok" placeholder="Token einfügen" value="${esc(HA.token)}" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
-    <p class="note">In Home Assistant: Profil (unten links) → Sicherheit → „Langlebige Zugriffstoken“ → Token erstellen. Der Token bleibt nur auf diesem Gerät.</p>
-    <div class="btnrow"><button class="pill pri" id="haGo">Verbinden und Geräte laden</button></div><div id="haPick"></div>`);
-  $('#haGo').onclick = async () => {
-    const url = $('#haUrl').value.trim().replace(/\/+$/, ''), token = $('#haTok').value.trim();
-    if (!/^https?:\/\//.test(url) || token.length < 20) return toast('Adresse mit http:// und kompletten Token eingeben');
-    try { if (AND && AND.allowHost) AND.allowHost(new URL(url).hostname); } catch (e) { }
-    $('#haGo').textContent = 'Verbinde …';
-    let all;
-    try { all = await getJSON(url + '/api/states', { headers: { Authorization: 'Bearer ' + token } }); }
-    catch (e) { $('#haGo').textContent = 'Verbinden und Geräte laden'; return toast(e.status === 401 ? 'Token ungültig' : (AND ? 'Home Assistant nicht erreichbar' : 'Nur in der Android-App möglich')); }
-    $('#haGo').textContent = 'Verbunden ✓';
-    const pick = all.filter(s2 => HA_DOM.includes(s2.entity_id.split('.')[0])).sort((a, b) => a.entity_id.localeCompare(b.entity_id));
-    const bells = all.filter(s2 => /^(binary_sensor|event)\./.test(s2.entity_id) && /klingel|ring|door|bell|tür/i.test(s2.entity_id + haName(s2)));
-    const bellsAll = bells.length ? bells : all.filter(s2 => /^(binary_sensor|event)\./.test(s2.entity_id));
-    const cams = all.filter(s2 => s2.entity_id.startsWith('camera.'));
-    const sel = new Set(HA.ents);
-    $('#haPick').innerHTML = `<div class="field"><label>Geräte auf dem Hub (${pick.length})</label><div class="ha-pick">${pick.map(s2 => `<label class="ha-pk"><input type="checkbox" value="${esc(s2.entity_id)}" ${sel.has(s2.entity_id) ? 'checked' : ''}><span>${esc(haName(s2))}<small>${esc(s2.entity_id)}</small></span></label>`).join('')}</div></div>
-      <div class="field"><label>Türklingel (optional)</label><select id="haBell"><option value="">keine</option>${bellsAll.map(s2 => `<option value="${esc(s2.entity_id)}" ${HA.bell === s2.entity_id ? 'selected' : ''}>${esc(haName(s2))}</option>`).join('')}</select></div>
-      <div class="field"><label>Kamera für die Klingel</label><select id="haCam"><option value="">keine</option>${cams.map(s2 => `<option value="${esc(s2.entity_id)}" ${HA.cam === s2.entity_id ? 'selected' : ''}>${esc(haName(s2))}</option>`).join('')}</select></div>
-      <div class="btnrow"><button class="pill pri" id="haSave">Speichern</button></div>`;
-    $('#haSave').onclick = () => {
-      HA = { url, token, ents: $$('#haPick input[type=checkbox]:checked').map(x => x.value).slice(0, 12), bell: $('#haBell').value, cam: $('#haCam').value };
-      LS.set('ha', HA); closeSheet(); loadHA(true); toast('Home Assistant verbunden');
-    };
-  };
-}
 function openCals() {
   sheet(`<h2>Familienkalender</h2>
     <div id="calList">${CALS.map((c, i) => `<div class="card row-card"><span class="cal-dot" style="background:${c.color || CAL_COLORS[i % CAL_COLORS.length]}"></span><div class="grow"><h3>${esc(c.name)}</h3><div class="line">${esc(c.url.slice(0, 48))}…</div></div><button class="chip" data-calrm="${i}">Entfernen</button></div>`).join('') || '<p class="note">Noch kein Kalender verbunden.</p>'}</div>
@@ -1159,11 +1033,11 @@ function renderHub() {
   for (const g of groups) {
     const of = dran.concat(offen).filter(x => personOf(x) === g.k);
     const dn = done.filter(x => personOf(x) === g.k);
-    if (!of.length && !dn.length) continue;
+    if (!of.length) continue;
     tl += `<div class="pg" style="--pc:${g.c}"><div class="pg-h"><i></i>${esc(g.n)}<span>${dn.length}/${of.length + dn.length}</span></div>
-      <div class="list">${of.map(x => itemHTML(x, { sub: sub(x) })).join('')}${dn.map(dRow).join('')}</div></div>`;
+      <div class="list">${of.map(x => itemHTML(x, { sub: sub(x) })).join('')}</div></div>`;
   }
-  if (!total && !S.tasks.some(isKlaeren)) tl += `<div class="t-free"><b>Nichts geplant.</b>Neue Aufgabe über „Neu“ oder das Mikrofon.</div>`;
+  if (!dran.length && !offen.length && !S.tasks.some(isKlaeren)) tl += `<div class="t-free"><b>${done.length ? 'Alles erledigt.' : 'Nichts geplant.'}</b>${done.length ? 'Feierabend fürs Madhouse.' : 'Neue Aufgabe über „Neu“ oder das Mikrofon.'}</div>`;
   const soonT = S.tasks.filter(x => isH(x) && !isMuell(x) && !isWaesche(x) && !dailyDone(x) && dueOf(x) && dueOf(x).date > t0 && dueOf(x).date <= addDays(t0, 3))
     .sort((a, b) => dueOf(a).ts - dueOf(b).ts).slice(0, 4);
   if (soonT.length) tl += `<div class="t-sec">Demnächst</div><div class="nx">${soonT.map(x => `<div class="nx-r" data-open="${esc(x.id)}"><span class="nx-d ${isTermin(x) ? 'term' : ''}">${esc(relDay(dueOf(x).date) === 'morgen' ? 'Morgen' : dayShort(dueOf(x).date).split(',')[0])}${dueOf(x).time ? ' ' + dueOf(x).time : ''}</span><b>${esc(x.content)}</b>${personHTML(x)}</div>`).join('')}</div>`;
@@ -1179,7 +1053,7 @@ function renderHub() {
       ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Tonnen sind draußen</button>` : ''}</div>`;
   } else muell = `<div class="tile muell"><div class="t-h">Müllabfuhr</div><div class="m-what" style="margin-top:auto">Keine Termine eingetragen</div></div>`;
 
-  const keep = {}; ['.t-list', '.fl-cards', '.cal-list', '.ha-grid'].forEach(k => { const el = $('#hub ' + k); if (el) keep[k] = el.scrollTop; });
+  const keep = {}; ['.t-list', '.fl-cards', '.cal-list'].forEach(k => { const el = $('#hub ' + k); if (el) keep[k] = el.scrollTop; });
   const w = wxNow();
   $('#hub').innerHTML = `
   <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : esc(dayLong(t0))}</div></div>
@@ -1194,7 +1068,6 @@ function renderHub() {
   ${timerTile()}
   ${muell}
   ${calTile()}
-  ${haTile()}
   ${fleetTile()}`;
   for (const k in keep) { const el = $('#hub ' + k); if (el) el.scrollTop = keep[k]; }
   renderNight();
@@ -1468,7 +1341,7 @@ function openSettings() {
     <div class="field"><label>Anzeige</label><div class="seg">
       <button class="chip ${S.hub ? 'on' : ''}" id="sHub">Tablet-Hub</button>
       ${[['auto', 'Design automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, n]) => `<button class="chip ${theme === k ? 'on' : ''}" data-theme="${k}">${n}</button>`).join('')}</div></div>
-    <div class="field"><label>Tablet-Hub</label><div class="chips"><button class="chip" id="sCal">Familienkalender${CALS.length ? ' (' + CALS.length + ')' : ''}</button><button class="chip" id="sHA">Home Assistant${HA.url ? ' ✓' : ''}</button></div></div>
+    <div class="field"><label>Tablet-Hub</label><div class="chips"><button class="chip" id="sCal">Familienkalender${CALS.length ? ' (' + CALS.length + ')' : ''}</button></div></div>
     <div class="field"><label>Wetter-Ort (Tablet-Hub)</label><div class="inp"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo">${I.send(22)}</button></div></div>
     <div class="field"><label>Reihenfolge im Laden</label><div class="note">Lernt beim Einkaufen mit: Was du zuerst abhakst, steht beim nächsten Mal oben. Je Markt eigene Reihenfolge.</div>
       <div class="chips"><button class="chip" id="sOrder">Reihenfolge für ${esc(S.store)} zurücksetzen</button></div></div>
@@ -1491,7 +1364,6 @@ function openSettings() {
   };
   $('#sWxGo').onclick = wxSet;
   $('#sCal').onclick = openCals;
-  $('#sHA').onclick = openHA;
   $('#sWx').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wxSet(); } });
   $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); LS.set('order-manual-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
   $$('[data-sstore]').forEach(b => b.onclick = () => { S.store = b.dataset.sstore; LS.set('store', S.store); openSettings(); render(); });
@@ -1591,9 +1463,7 @@ document.addEventListener('click', e => {
   const tx = t.closest('[data-tmx]'); if (tx) return stopTimer(tx.dataset.tmx);
   const ao = t.closest('[data-al-off]'); if (ao) return alarmOff(ao.dataset.alOff);
   const as = t.closest('[data-al-snooze]'); if (as) { const tm = TIMERS.find(x => x.id === as.dataset.alSnooze); alarmOff(); if (tm) { tm.end = Date.now() + 60000; tm.total = 60000; tm.rung = false; LS.set('timers', TIMERS); renderHub(); } return; }
-  const hb = t.closest('[data-ha]'); if (hb) return haTap(hb.dataset.ha);
-  const ht = t.closest('[data-hat]'); if (ht) return haTemp(ht.dataset.hat, +ht.dataset.d);
-  const os = t.closest('[data-open-settings]'); if (os) return os.dataset.openSettings === 'ha' ? openHA() : openCals();
+  if (t.closest('[data-open-settings]')) return openCals();
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
