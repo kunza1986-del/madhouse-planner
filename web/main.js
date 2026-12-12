@@ -488,17 +488,21 @@ function renderHaushalt() {
 function renderKalender() {
   const t0 = today();
   let h = '', any = false;
+  loadCal();
   for (let i = 0; i < 14; i++) {
     const day = addDays(t0, i);
+    const ds = new Date(day + 'T00:00:00').getTime(), de = ds + 86400000;
+    const gev = CALC.ev.filter(e => e.s < de && e.e > ds);
     const tasks = S.tasks.filter(t => isH(t) && !isMuell(t) && !isWaesche(t)).filter(t => { const d = dueOf(t); return d && d.date === day; })
       .sort((a, b) => dueOf(a).ts - dueOf(b).ts);
     const p = pickups().find(x => x.day === day);
-    if (!tasks.length && !p) continue;
+    if (!tasks.length && !p && !gev.length) continue;
     any = true;
     h += `<div class="day"><h4>${i === 0 ? 'Heute' : i === 1 ? 'Morgen' : esc(WTL[new Date(day + 'T12:00').getDay()])} <span class="muted" style="font-weight:600;font-size:14px">${esc(dayShort(day).split(', ')[1])}</span></h4>
-      <div class="list">${p ? `<div class="it"><div class="bins">${p.bins.map(binHTML).join('')}</div><div class="tx"><b>Abfuhr: ${esc(joinDe(p.bins.map(b => b[1])))}</b></div></div>` : ''}${tasks.map(t => itemHTML(t, { sub: (dueOf(t).time ? dueOf(t).time + ' Uhr' : '') + (isTermin(t) ? (dueOf(t).time ? ' · ' : '') + 'Termin' : '') })).join('')}</div></div>`;
+      <div class="list">${gev.map(e => `<div class="it gev" style="--cc:${e.col}"><span class="gev-bar"></span><div class="tx"><b>${esc(e.t)}</b><small>${e.allDay ? 'ganztägig' : hm(new Date(e.s)) + '–' + hm(new Date(e.e)) + ' Uhr'} · ${esc(e.cal)}</small></div></div>`).join('')}${p ? `<div class="it"><div class="bins">${p.bins.map(binHTML).join('')}</div><div class="tx"><b>Abfuhr: ${esc(joinDe(p.bins.map(b => b[1])))}</b></div></div>` : ''}${tasks.map(t => itemHTML(t, { sub: (dueOf(t).time ? dueOf(t).time + ' Uhr' : '') + (isTermin(t) ? (dueOf(t).time ? ' · ' : '') + 'Termin' : '') })).join('')}</div></div>`;
   }
-  $('#s-kalender').innerHTML = any ? h : `<div class="card empty"><b>Die nächsten zwei Wochen sind frei.</b>Termine kommen per „+“, Plaud oder Alexa.</div>`;
+  const note = CALS.length ? (CALC.err ? `<p class="note">${esc(CALC.err)}</p>` : '') : `<p class="note">Tipp: Google-Kalender unter Einstellungen → Familienkalender verbinden.</p>`;
+  $('#s-kalender').innerHTML = (any ? h : `<div class="card empty"><b>Die nächsten zwei Wochen sind frei.</b>Termine kommen per „+“, Plaud oder Alexa.</div>`) + note;
 }
 
 // ---------- Tablet-Hub ----------
@@ -871,7 +875,7 @@ async function loadCal(force) {
   if (!CALS.length || calBusy || (!force && Date.now() - CALC.ts < 15 * 60000)) return;
   calBusy = true;
   const from = new Date(now()); from.setHours(0, 0, 0, 0);
-  const to = new Date(from.getTime() + 8 * 86400000);
+  const to = new Date(from.getTime() + 15 * 86400000);
   let ev = [], err = '';
   for (let i = 0; i < CALS.length; i++) {
     const c = CALS[i];
@@ -956,7 +960,7 @@ function calTile() {
   loadCal();
   if (!CALS.length) return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-empty"><p>Google-Kalender verbinden: geheime iCal-Adresse in den Einstellungen eintragen.</p><button class="pill" data-open-settings="cal">Kalender verbinden</button></div></div>`;
   const t0 = new Date(now()); t0.setHours(0, 0, 0, 0);
-  const evs = CALC.ev.filter(e => e.e > Date.now()).slice(0, 12);
+  const evs = CALC.ev.filter(e => e.e > Date.now() && e.s < Date.now() + 8 * 86400000).slice(0, 12);
   let h = '', lastDay = '';
   for (const e of evs) {
     const d = new Date(e.s), day = ymd(d < t0 ? t0 : d);
@@ -964,14 +968,14 @@ function calTile() {
     const live = !e.allDay && e.s <= Date.now() && e.e > Date.now();
     h += `<div class="cal-r ${live ? 'live' : ''}" style="--cc:${e.col}"><span class="cal-t">${e.allDay ? 'ganztägig' : hm(d)}</span><b>${esc(e.t)}</b></div>`;
   }
-  return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten 7 Tagen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : ''}</div>`;
+  return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten 7 Tagen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : `<div class="cal-foot">${CALS.map(c => `<i style="background:${c.color}"></i>${esc(c.name)}`).join(' ')}${CALC.ts ? ' · ' + hm(new Date(CALC.ts)) : ''}</div>`}</div>`;
 }
 
 // ---------- Gemeinsame Einstellungen (Kalender) über einen Kommentar am Projekt „Haushalt“ ----------
 const SH_MARK = 'Madhouse-Einstellungen (bitte nicht löschen)';
 let shTs = 0;
 async function syncShared(force) {
-  if (!S.cfg || !S.cfg.haushalt || (!force && Date.now() - shTs < 5 * 60000)) return;
+  if (!S.cfg || !S.cfg.haushalt || (!force && Date.now() - shTs < 60000)) return;
   shTs = Date.now();
   const r = await api('GET', '/comments?project_id=' + S.cfg.haushalt + '&limit=100');
   const list = (r && (r.results || r)) || [];
@@ -996,11 +1000,13 @@ function calsChanged() { LS.set('cals', CALS); LS.set('cals-ts', Date.now()); CA
 function openCals() {
   sheet(`<h2>Familienkalender</h2>
     <div id="calList">${CALS.map((c, i) => `<div class="card row-card"><span class="cal-dot" style="background:${c.color || CAL_COLORS[i % CAL_COLORS.length]}"></span><div class="grow"><h3>${esc(c.name)}</h3><div class="line">${esc(c.url.slice(0, 48))}…</div></div><button class="chip" data-calrm="${i}">Entfernen</button></div>`).join('') || '<p class="note">Noch kein Kalender verbunden.</p>'}</div>
+    ${CALS.length ? `<p class="note">${CALC.ts ? 'Zuletzt geladen ' + hm(new Date(CALC.ts)) + ' Uhr · ' + CALC.ev.length + ' Termine in 14 Tagen' : 'Noch nicht geladen'}${CALC.err ? ' · ' + esc(CALC.err) : ''}</p><div class="chips"><button class="chip" id="calNow">Jetzt laden</button></div>` : ''}
     <div class="field"><label>Name</label><input id="calName" placeholder="z. B. Daniel, Familie" autocomplete="off"></div>
     <div class="field"><label>Geheime Adresse im iCal-Format</label><input id="calUrl" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
     <p class="note">Google Kalender im Browser → Einstellungen → links den Kalender wählen → „Kalender integrieren“ → „Geheime Adresse im iCal-Format“ kopieren. Die Kalender gelten automatisch auf allen Madhouse-Geräten (gespeichert als Kommentar am Todoist-Projekt „Haushalt“).</p>
     <div class="btnrow"><button class="pill" id="calClose">Fertig</button><button class="pill pri" id="calAdd">Hinzufügen</button></div>`);
   $('#calClose').onclick = closeSheet;
+  if ($('#calNow')) $('#calNow').onclick = async () => { $('#calNow').textContent = 'Lädt …'; await syncShared(true).catch(() => { }); CALC.ts = 0; calBusy = false; await loadCal(true); openCals(); };
   $$('[data-calrm]').forEach(b => b.onclick = () => { CALS.splice(+b.dataset.calrm, 1); calsChanged(); openCals(); });
   $('#calAdd').onclick = () => {
     const url = $('#calUrl').value.trim(), name = $('#calName').value.trim() || 'Kalender ' + (CALS.length + 1);
@@ -1645,7 +1651,7 @@ function init() {
 }
 setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) sync(true); }, 30000);
 setInterval(() => { if (S.token && S.cfg) { if (S.hub) renderHub(); else if (S.screen === 'heute' || (S.screen === 'haushalt' && S.tab === 'waesche')) render(); } }, 20000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(true); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { shTs = 0; sync(true); } });
 window.addEventListener('online', () => sync(true));
 window.addEventListener('offline', () => { S.syncState = 'wait'; render(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !AND) navigator.serviceWorker.register('sw.js').catch(() => { });
