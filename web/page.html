@@ -512,6 +512,9 @@ body.hub .screen{display:none!important}
 #night .clock{font:700 120px/1 Inter,system-ui,sans-serif;color:#6b6660}
 #night .bins .bin{width:30px;height:42px;opacity:.75}
 #night .nt{font-size:24px;color:#77726c}
+#night.black .dimhint{position:absolute;bottom:28px;font-size:15px;color:#2a2826;animation:mh-hint 6s ease forwards}
+@keyframes mh-hint{0%{color:#55514c}100%{color:#141312}}
+.tm-in{font:600 16px Inter,system-ui,sans-serif;padding:8px 10px;border-radius:10px;border:1.5px solid var(--line);background:var(--card2);color:var(--ink);min-height:40px}
 @media (max-width:899px){body.hub #hub{grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr;overflow-y:auto}body.hub #hub .c1{grid-column:1/3}}
 </style>
 </head>

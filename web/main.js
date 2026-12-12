@@ -1141,12 +1141,37 @@ function renderHub() {
   for (const k in keep) { const el = $('#hub ' + k); if (el) el.scrollTop = keep[k]; }
   renderNight();
 }
-function isNight() { const h = now().getHours(); return h >= 21 || h < 6; }
+// Nachtruhe: von „aus“ bis „an“ (Standard 20:00–06:00) Bildschirm aus oder gedimmte Uhr
+const SCR_DEF = { mode: 'off', off: '20:00', on: '06:00' };
+const scr = () => Object.assign({}, SCR_DEF, LS.get('scr', {}));
+const mins = t => { const [h, m] = String(t).split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+function isNight() {
+  const c = scr(), d = now(), t = d.getHours() * 60 + d.getMinutes(), a = mins(c.off), b = mins(c.on);
+  return a > b ? (t >= a || t < b) : (t >= a && t < b);
+}
+let nightDark = null;
+function setNightDark(dark) {
+  if (dark === nightDark) return;
+  nightDark = dark;
+  if (AND && AND.nightMode) AND.nightMode(dark);
+  else if (dark) { wakeSet(false); awake = false; }
+  if (!dark) render();
+}
+function applyScreenPlan() {
+  if (!AND) return;
+  const c = scr();
+  try { if (AND.hubWindow) AND.hubWindow(!!S.hub && c.mode === 'off'); } catch (e) { }
+  try { if (AND.scheduleWake) { const [h, m] = c.on.split(':').map(Number); AND.scheduleWake(S.hub && c.mode === 'off' ? h : -1, m || 0); } } catch (e) { }
+}
 function renderNight() {
   const el = $('#night');
   const on = S.hub && isNight() && Date.now() > S.nightOff && !$('#ov').classList.contains('on');
   el.classList.toggle('on', on);
+  const off = on && scr().mode === 'off';
+  el.classList.toggle('black', off);
+  setNightDark(off);
   if (!on) return;
+  if (off) { el.innerHTML = `<div class="nt dimhint">Nachtruhe bis ${esc(scr().on)} Uhr · zum Aufwecken tippen</div>`; return; }
   const p = nextPickup();
   const tomorrow = p && p.day === addDays(today(), 1);
   const w = wxNow();
@@ -1176,7 +1201,7 @@ function render() {
   if (!S.token || !S.cfg) return;
   document.body.classList.toggle('hub', !!S.hub);
   document.body.classList.toggle('shop', S.shop && S.screen === 'einkauf');
-  keepAwake(!!S.hub || (S.shop && S.screen === 'einkauf'));
+  keepAwake((!!S.hub && !nightDark) || (S.shop && S.screen === 'einkauf'));
   if (S.hub) { renderHub(); return; }
   $$('.screen').forEach(s => s.classList.toggle('on', s.id === 's-' + S.screen));
   renderHeader();
@@ -1418,6 +1443,8 @@ function openSettings() {
     </div></div>
     <div class="set-g"><div class="set-h">Tablet-Hub</div><div class="set-card">
       <button class="set-r" id="sHub"><div class="grow"><b>Als Hub anzeigen</b><small>Großansicht für ein aufgestelltes Tablet, Bildschirm bleibt an</small></div><span class="sw ${S.hub ? 'on' : ''}"><i></i></span></button>
+      <div class="set-r"><div class="grow"><b>Nachtruhe</b><small>${scr().mode === 'off' ? 'Bildschirm geht aus, morgens wieder an' : 'Nur gedimmte Uhr, Bildschirm bleibt an'}</small></div><div class="seg mini">${[['off', 'Bildschirm aus'], ['dim', 'Nur dimmen']].map(([k, n]) => `<button class="chip ${scr().mode === k ? 'on' : ''}" data-scrmode="${k}">${n}</button>`).join('')}</div></div>
+      <div class="set-r"><div class="grow"><b>Von – bis</b></div><input type="time" id="scrOff" class="tm-in" value="${esc(scr().off)}"><span style="color:var(--muted)">–</span><input type="time" id="scrOn" class="tm-in" value="${esc(scr().on)}"></div>
       <button class="set-r" id="sCal"><div class="grow"><b>Familienkalender</b><small>${CALS.length ? esc(CALS.map(c => c.name).join(', ')) : 'Google-Kalender verbinden'}</small></div><span class="chev">›</span></button>
       <div class="set-r"><div class="grow"><b>Wetter-Ort</b></div><div class="inp mini"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo" aria-label="Übernehmen">${I.send(18)}</button></div></div>
     </div></div>
@@ -1428,7 +1455,7 @@ function openSettings() {
   $('#sClose').onclick = closeSheet;
   $('#sSync').onclick = async () => { closeSheet(); await discover(false).catch(() => { }); shTs = 0; sync(true); };
   $('#sOut').onclick = () => { if (!confirmOut()) return; localStorage.clear(); location.reload(); };
-  $('#sHub').onclick = () => { S.hub = !S.hub; LS.set('hub', S.hub); closeSheet(); render(); };
+  $('#sHub').onclick = () => { S.hub = !S.hub; LS.set('hub', S.hub); closeSheet(); applyScreenPlan(); nightDark = null; render(); };
   $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); LS.set('order-manual-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
   $$('[data-sstore]').forEach(b => b.onclick = () => { S.store = b.dataset.sstore; LS.set('store', S.store); openSettings(); render(); });
   $$('[data-theme]').forEach(b => b.onclick = () => { S.theme = b.dataset.theme; LS.set('theme', S.theme); applyTheme(); openSettings(); });
@@ -1445,6 +1472,9 @@ function openSettings() {
   $('#sWxGo').onclick = wxSet;
   $('#sWx').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wxSet(); } });
   $('#sCal').onclick = openCals;
+  const scrSave = () => { const c = scr(); c.off = $('#scrOff').value || c.off; c.on = $('#scrOn').value || c.on; LS.set('scr', c); nightDark = null; applyScreenPlan(); renderNight(); };
+  $('#scrOff').onchange = scrSave; $('#scrOn').onchange = scrSave;
+  $$('[data-scrmode]').forEach(b => b.onclick = () => { const c = scr(); c.mode = b.dataset.scrmode; LS.set('scr', c); nightDark = null; applyScreenPlan(); openSettings(); renderNight(); });
 }
 let outArmed = 0;
 function confirmOut() { if (Date.now() - outArmed < 4000) return true; outArmed = Date.now(); toast('Zum Abmelden noch einmal tippen'); return false; }
@@ -1672,7 +1702,7 @@ document.addEventListener('pointercancel', e => { if (drag && e.pointerType === 
 
 $('#fab').onclick = () => openAdd('');
 $('#bSettings').onclick = openSettings;
-$('#night').addEventListener('click', () => { S.nightOff = Date.now() + 30000; renderNight(); });
+$('#night').addEventListener('click', () => { S.nightOff = Date.now() + 60000; renderNight(); setTimeout(renderNight, 61000); });
 
 // Spracheingabe über die Android-App
 let micTarget = null;
@@ -1718,6 +1748,7 @@ window.onAndroidBack = () => {
 function start() {
   $('#setup').classList.add('hidden');
   ['#hdr', '#main', '#nav'].forEach(s => $(s).classList.remove('hidden'));
+  applyScreenPlan();
   render();
   sync(true);
 }

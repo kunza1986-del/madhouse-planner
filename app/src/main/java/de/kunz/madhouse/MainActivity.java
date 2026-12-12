@@ -1,6 +1,12 @@
 package de.kunz.madhouse;
 
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.os.PowerManager;
+import java.util.Calendar;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -113,6 +119,47 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean isTablet() { return istTablet(); }
+
+        /** Nachtruhe: Bildschirm darf ausgehen und wird sofort ganz dunkel; aus = normale Helligkeit, bleibt an. */
+        @JavascriptInterface
+        public void nightMode(final boolean dunkel) {
+            runOnUiThread(() -> {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                if (dunkel) {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    lp.screenBrightness = 0.01f;
+                } else {
+                    if (wach) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                }
+                getWindow().setAttributes(lp);
+            });
+        }
+
+        /** Hub darf über dem Sperrbildschirm erscheinen und den Bildschirm einschalten. */
+        @JavascriptInterface
+        public void hubWindow(final boolean an) {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(an); setTurnScreenOn(an); }
+                else if (an) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+            });
+        }
+
+        /** Weckt den Bildschirm täglich zur angegebenen Uhrzeit (Stunde < 0 = Wecker aus). */
+        @JavascriptInterface
+        public void scheduleWake(int stunde, int minute) {
+            AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+            PendingIntent pi = PendingIntent.getBroadcast(MainActivity.this, 7, new Intent(MainActivity.this, Wecker.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            if (am == null) return;
+            am.cancel(pi);
+            if (stunde < 0) return;
+            Calendar c = Calendar.getInstance();
+            c.set(Calendar.HOUR_OF_DAY, stunde); c.set(Calendar.MINUTE, minute); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0);
+            if (c.getTimeInMillis() <= System.currentTimeMillis() + 30000) c.add(Calendar.DAY_OF_MONTH, 1);
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, c.getTimeInMillis(), pi);
+            getSharedPreferences("madhouse", MODE_PRIVATE).edit().putInt("weckH", stunde).putInt("weckM", minute).apply();
+        }
 
         @JavascriptInterface
         public void vibrate(int ms) {
@@ -255,5 +302,35 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (web != null) { web.destroy(); web = null; }
         super.onDestroy();
+    }
+
+    /** Morgens: Bildschirm einschalten und den Hub nach vorne holen, dann für den nächsten Tag neu stellen. */
+    public static class Wecker extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context ctx, Intent intent) {
+            try {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                @SuppressWarnings("deprecation")
+                PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE, "madhouse:wecker");
+                wl.acquire(15000);
+            } catch (Exception ignored) { }
+            try {
+                Intent i = new Intent(ctx, MainActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                ctx.startActivity(i);
+            } catch (Exception ignored) { }
+            try {
+                android.content.SharedPreferences p = ctx.getSharedPreferences("madhouse", Context.MODE_PRIVATE);
+                int h = p.getInt("weckH", -1), m = p.getInt("weckM", 0);
+                if (h >= 0) {
+                    AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                    PendingIntent pi = PendingIntent.getBroadcast(ctx, 7, new Intent(ctx, Wecker.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    Calendar c = Calendar.getInstance();
+                    c.add(Calendar.DAY_OF_MONTH, 1);
+                    c.set(Calendar.HOUR_OF_DAY, h); c.set(Calendar.MINUTE, m); c.set(Calendar.SECOND, 0);
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, c.getTimeInMillis(), pi);
+                }
+            } catch (Exception ignored) { }
+        }
     }
 }
