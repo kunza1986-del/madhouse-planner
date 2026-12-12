@@ -27,6 +27,7 @@ const I = {
   alexa: s => ic('<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>', s, 2),
   waesche: s => ic('<rect x="4" y="3" width="16" height="18" rx="2.5"/><circle cx="12" cy="13" r="4.5"/><path d="M7.5 6.5h.01M10.5 6.5h3"/>', s),
   back: s => ic('<path d="M15 5l-7 7 7 7"/>', s),
+  check: s => ic('<path d="M5 12.5l4.5 4.5L19 7.5"/>', s, 3),
 };
 
 // ---------- Zeit ----------
@@ -386,8 +387,12 @@ function renderHeute() {
   h += `<div class="sec">Heute dran</div>`;
   h += dran.length ? `<div class="list">${dran.map(x => itemHTML(x, { sub: (dueOf(x).time ? dueOf(x).time + ' Uhr' : '') + (dueOf(x).date < today() ? (dueOf(x).time ? ' · ' : '') + 'noch offen' : '') })).join('')}</div>`
     : `<div class="card empty"><b>Nichts fällig.</b>Das Madhouse ist heute ein Ruhehaus.</div>`;
-  const morgen = S.tasks.filter(isAufgabe).filter(x => { const d = dueOf(x); return d && d.date === addDays(today(), 1); });
+  const morgen = S.tasks.filter(isAufgabe).filter(x => { const d = dueOf(x); return d && d.date === addDays(today(), 1) && !dailyDone(x); });
   if (morgen.length) h += `<div class="sec">Morgen</div><div class="list">${morgen.map(x => itemHTML(x, { sub: dueOf(x).time ? dueOf(x).time + ' Uhr' : '' })).join('')}</div>`;
+  const offen = undated();
+  if (offen.length) h += `<div class="sec">Ohne Datum</div><div class="list">${offen.map(x => itemHTML(x, { sub: '' })).join('')}</div>`;
+  const fertig = S.tasks.filter(x => isAufgabe(x) && dailyDone(x));
+  if (fertig.length) h += `<div class="sec">Heute schon erledigt</div><div class="list">${fertig.map(x => `<div class="it done"><span class="okc">${I.check(16)}</span><div class="tx"><b>${esc(x.content)}</b><small>täglich · morgen wieder</small></div></div>`).join('')}</div>`;
   h += `<button class="card" style="display:block;width:100%;text-align:left" data-go="einkauf"><h3><span style="color:var(--einkauf)">${I.einkauf(20)}</span>Einkauf · ${einkauf.length} ${einkauf.length === 1 ? 'Artikel' : 'Artikel'}</h3>
     <div class="line">${einkauf.length ? esc(joinDe(einkauf.slice(0, 3).map(x => x.content)) + (einkauf.length > 3 ? ` und ${einkauf.length - 3} weitere` : '')) : 'Liste ist leer'}</div></button>`;
   $('#s-heute').innerHTML = h;
@@ -469,23 +474,160 @@ function renderKalender() {
 }
 
 // ---------- Tablet-Hub ----------
+// ---------- Wetter (Open-Meteo, ohne Schlüssel) ----------
+const WX_DEF = { name: 'Homburg-Einöd', lat: 49.2636, lon: 7.3236 };
+let WX = LS.get('wx', null), wxBusy = false;
+const wxLoc = () => LS.get('wxloc', WX_DEF);
+async function loadWeather(force) {
+  const loc = wxLoc();
+  if (wxBusy || (!force && WX && WX.loc === loc.name && Date.now() - WX.ts < 15 * 60000)) return;
+  wxBusy = true;
+  try {
+    const u = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,relative_humidity_2m&hourly=temperature_2m,weather_code,precipitation_probability,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&timezone=Europe%2FBerlin&forecast_days=3`;
+    const r = await fetch(u);
+    if (!r.ok) throw new Error('wx');
+    WX = { ts: Date.now(), loc: loc.name, d: await r.json() };
+    LS.set('wx', WX);
+    if (S.hub) renderHub();
+  } catch (e) { }
+  wxBusy = false;
+}
+const WXT = { 0: 'Sonnig', 1: 'Überwiegend klar', 2: 'Teils bewölkt', 3: 'Bedeckt', 45: 'Nebel', 48: 'Raureif-Nebel', 51: 'Leichter Niesel', 53: 'Nieselregen', 55: 'Starker Niesel', 56: 'Gefrierender Niesel', 57: 'Gefrierender Niesel', 61: 'Leichter Regen', 63: 'Regen', 65: 'Starker Regen', 66: 'Gefrierender Regen', 67: 'Gefrierender Regen', 71: 'Leichter Schnee', 73: 'Schnee', 75: 'Starker Schnee', 77: 'Schneegriesel', 80: 'Regenschauer', 81: 'Regenschauer', 82: 'Starke Schauer', 85: 'Schneeschauer', 86: 'Schneeschauer', 95: 'Gewitter', 96: 'Gewitter mit Hagel', 99: 'Gewitter mit Hagel' };
+function wxKind(c) {
+  if (c <= 1) return 'clear'; if (c === 2) return 'partly'; if (c === 3) return 'cloud'; if (c === 45 || c === 48) return 'fog';
+  if ((c >= 71 && c <= 77) || c === 85 || c === 86) return 'snow'; if (c >= 95) return 'storm'; return 'rain';
+}
+function wxIcon(code, day, sz) {
+  const k = wxKind(code), sun = '#FFC53D', cl = 'rgba(255,255,255,.96)', cl2 = 'rgba(226,232,240,.95)';
+  const sunG = (cx, cy, r) => `<g><circle cx="${cx}" cy="${cy}" r="${r}" fill="${sun}"/>${[0, 45, 90, 135, 180, 225, 270, 315].map(a => { const x1 = cx + Math.cos(a * Math.PI / 180) * (r + 5), y1 = cy + Math.sin(a * Math.PI / 180) * (r + 5), x2 = cx + Math.cos(a * Math.PI / 180) * (r + 11), y2 = cy + Math.sin(a * Math.PI / 180) * (r + 11); return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${sun}" stroke-width="4" stroke-linecap="round"/>`; }).join('')}</g>`;
+  const moon = (cx, cy, r) => `<path d="M${cx + r * .35} ${cy - r} a${r} ${r} 0 1 0 ${r * .65} ${r * 1.55} a${r * .8} ${r * .8} 0 0 1 -${r * .65} -${r * 1.55}z" fill="#F4EBC8"/>`;
+  const cloud = (x, y, f) => `<path d="M${x + 14} ${y + 30} h40 a14 14 0 0 0 0 -28 a20 20 0 0 0 -38 -4 a13 13 0 0 0 -2 32z" fill="${f}"/>`;
+  let g = '';
+  if (k === 'clear') g = day ? sunG(40, 40, 15) : moon(40, 40, 18);
+  else if (k === 'partly') g = (day ? sunG(30, 30, 12) : moon(30, 28, 14)) + cloud(14, 34, cl);
+  else if (k === 'cloud') g = cloud(4, 22, cl2) + cloud(14, 34, cl);
+  else if (k === 'fog') g = cloud(10, 14, cl) + [56, 64, 72].map((y, i) => `<line x1="${14 + i * 4}" y1="${y}" x2="${66 - i * 4}" y2="${y}" stroke="${cl}" stroke-width="4" stroke-linecap="round"/>`).join('');
+  else if (k === 'rain') g = cloud(10, 10, cl) + [[26, 54], [40, 58], [54, 54]].map(([x, y]) => `<path d="M${x} ${y} l-4 10" stroke="#7DC4FF" stroke-width="4" stroke-linecap="round"/>`).join('');
+  else if (k === 'snow') g = cloud(10, 10, cl) + [[26, 58], [40, 64], [54, 58]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.6" fill="#fff"/>`).join('');
+  else g = cloud(10, 10, cl) + `<path d="M42 50 l-8 14 h8 l-4 12 l12 -17 h-8 l5 -9z" fill="#FFD23F"/>`;
+  return `<svg width="${sz}" height="${sz}" viewBox="0 0 80 80">${g}</svg>`;
+}
+function wxNow() {
+  if (!WX || !WX.d || !WX.d.current) return null;
+  const d = WX.d, c = d.current, idx = d.hourly.time.indexOf(c.time.slice(0, 13) + ':00');
+  const start = Math.max(0, idx < 0 ? d.hourly.time.findIndex(t => t >= c.time) : idx);
+  const hours = [];
+  for (let i = start + 1; i < d.hourly.time.length && hours.length < 5; i += 2) hours.push({ t: d.hourly.time[i].slice(11, 16), temp: d.hourly.temperature_2m[i], code: d.hourly.weather_code[i], day: d.hourly.is_day[i], p: d.hourly.precipitation_probability[i] });
+  const di = Math.max(0, d.daily.time.indexOf(today()));
+  return { temp: c.temperature_2m, feel: c.apparent_temperature, code: c.weather_code, day: !!c.is_day, wind: c.wind_speed_10m, hum: c.relative_humidity_2m, max: d.daily.temperature_2m_max[di], min: d.daily.temperature_2m_min[di], rain: d.daily.precipitation_probability_max[di], hours, tomorrow: d.daily.time[di + 1] ? { code: d.daily.weather_code[di + 1], max: d.daily.temperature_2m_max[di + 1], min: d.daily.temperature_2m_min[di + 1] } : null, stale: Date.now() - WX.ts > 3 * 3600000 };
+}
+const deg = v => Math.round(v) + '°';
+function weatherTile() {
+  const w = wxNow();
+  if (!w) return `<div class="tile wx wx-cloud"><div class="t-h">Wetter</div><div class="wx-wait">Wetter wird geladen …</div></div>`;
+  const k = wxKind(w.code);
+  return `<div class="tile wx wx-${w.day ? k : 'night'}">
+    <div class="wx-top"><div class="wx-ic">${wxIcon(w.code, w.day, 96)}</div>
+      <div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${esc(WXT[w.code] || '')}</div></div>
+      <div class="wx-side"><div class="wx-loc">${esc(wxLoc().name)}${w.stale ? ' · nicht aktuell' : ''}</div><div><b>${deg(w.max)}</b> / ${deg(w.min)}</div><div>Gefühlt ${deg(w.feel)}</div><div>Regen ${w.rain != null ? w.rain : 0} % · Wind ${Math.round(w.wind)}</div></div></div>
+    <div class="wx-hours">${w.hours.map(h => `<div><span>${h.t}</span>${wxIcon(h.code, h.day, 34)}<b>${deg(h.temp)}</b><i>${h.p >= 30 ? h.p + ' %' : ''}</i></div>`).join('')}
+      ${w.tomorrow ? `<div class="wx-tm"><span>Morgen</span>${wxIcon(w.tomorrow.code, 1, 34)}<b>${deg(w.tomorrow.max)}</b><i>bis ${deg(w.tomorrow.min)}</i></div>` : ''}</div></div>`;
+}
+
+// ---------- Heute erledigt (für Hub und Fortschritt) ----------
+let COMPLETED = { day: '', items: [], ts: 0 };
+async function loadCompleted() {
+  if (!S.token || !S.cfg || (COMPLETED.day === today() && Date.now() - COMPLETED.ts < 90000)) return;
+  try {
+    const d = new Date(now()); d.setHours(0, 0, 0, 0);
+    const since = d.toISOString().replace(/\.\d{3}Z$/, 'Z'), until = new Date(d.getTime() + 86400000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const r = await api('GET', `/tasks/completed/by_completion_date?since=${since}&until=${until}&limit=200`);
+    const items = (r && (r.items || r.results)) || [];
+    COMPLETED = { day: today(), ts: Date.now(), items: items.map(t => ({ id: String(t.id || t.task_id), content: t.content, project_id: String(t.project_id), section_id: t.section_id ? String(t.section_id) : null })) };
+    if (S.hub) renderHub();
+  } catch (e) { COMPLETED.ts = Date.now(); }
+}
+const RE_DAILY = /jeden\s+tag|täglich|every\s*day|daily|alle\s+1\s+tag/i;
+const isDaily = t => t.due && t.due.is_recurring && RE_DAILY.test(t.due.string || '');
+// Tägliche Aufgaben springen beim Abhaken auf morgen: bis Mitternacht zählen sie als heute erledigt.
+const dailyDone = t => isDaily(t) && dueOf(t) && dueOf(t).date === addDays(today(), 1);
+function doneToday() {
+  const out = [], seen = new Set();
+  const add = x => { if (!x || seen.has(x.id) || seen.has('c:' + x.content)) return; seen.add(x.id); seen.add('c:' + x.content); out.push(x); };
+  if (S.done.day === today()) S.done.items.filter(x => x.project_id === S.cfg.haushalt && !(x.labels || []).includes('muell')).forEach(add);
+  if (COMPLETED.day === today()) COMPLETED.items.filter(x => x.project_id === S.cfg.haushalt && x.section_id !== sec('Müll') && x.section_id !== sec('Wäsche')).forEach(add);
+  S.tasks.filter(t => isAufgabe(t) && dailyDone(t)).forEach(add);
+  return out;
+}
+const undated = () => S.tasks.filter(t => isAufgabe(t) && !t.due && !isTermin(t));
+
+function ring(pct, sz, col) {
+  const r = sz / 2 - 6, c = 2 * Math.PI * r;
+  return `<svg width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}"><circle cx="${sz / 2}" cy="${sz / 2}" r="${r}" fill="none" stroke="currentColor" stroke-opacity=".14" stroke-width="9"/>
+    <circle cx="${sz / 2}" cy="${sz / 2}" r="${r}" fill="none" stroke="${col}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${(c * pct).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${sz / 2} ${sz / 2})"/></svg>`;
+}
+const bigBin = b => `<svg class="bbin" width="46" height="62" viewBox="0 0 46 62"><rect x="3" y="6" width="40" height="7" rx="3" fill="var(--${b[0]})"/><path d="M6 15h34l-3 41a4 4 0 0 1-4 4H13a4 4 0 0 1-4-4z" fill="var(--${b[0]})"/><path d="M15 22v30M23 22v30M31 22v30" stroke="rgba(255,255,255,.28)" stroke-width="2.4" stroke-linecap="round"/><rect x="17" y="2" width="12" height="5" rx="2" fill="var(--${b[0]})"/></svg>`;
+function greet() { const h = now().getHours(); return h < 5 ? 'Gute Nacht' : h < 11 ? 'Guten Morgen' : h < 17 ? 'Schönen Tag' : h < 22 ? 'Guten Abend' : 'Gute Nacht'; }
+
 function renderHub() {
-  const d = now();
-  const einkauf = S.tasks.filter(isE);
-  const order = shopOrderFor(S.store);
-  einkauf.sort((a, b) => order.indexOf(secNameE(a.section_id)) - order.indexOf(secNameE(b.section_id)));
-  const dran = heuteDran();
-  const morgen = S.tasks.filter(isAufgabe).filter(x => { const dd = dueOf(x); return dd && dd.date === addDays(today(), 1); });
+  const d = now(), t0 = today();
+  loadWeather(); loadCompleted();
+  const dran = heuteDran().filter(x => !isTermin(x) || dueOf(x).date === t0);
+  const offen = undated();
+  const done = doneToday();
+  const total = dran.length + offen.length + done.length;
+  const pct = total ? done.length / total : 1;
+  const row = x => itemHTML(x, { sub: dueOf(x) ? (dueOf(x).date < t0 ? 'seit ' + relDay(dueOf(x).date) : (dueOf(x).time ? dueOf(x).time + ' Uhr' : (isDaily(x) ? 'täglich' : ''))) : '' });
+  const dRow = x => `<div class="it done"><span class="okc">${I.check(18)}</span><div class="tx"><b>${esc(x.content)}</b></div></div>`;
+  // Müll
+  const p = nextPickup();
+  let muell = '';
+  if (p) {
+    const names = joinDe(p.bins.map(b => b[1]));
+    const soon = p.day <= addDays(t0, 1);
+    const days = Math.round((new Date(p.day + 'T12:00') - new Date(t0 + 'T12:00')) / 86400000);
+    muell = `<div class="tile muell ${soon ? 'alert' : ''}"><div class="t-h">Müll</div>
+      <div class="bins-big">${p.bins.map(bigBin).join('')}</div>
+      <div class="m-when">${soon ? (p.day === t0 ? 'Heute Abfuhr' : 'Heute Abend raus') : days === 2 ? 'Übermorgen' : 'in ' + days + ' Tagen'}</div>
+      <div class="m-what">${esc(names)}${soon ? '' : ' · ' + esc(dayShort(p.day))}</div>
+      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Ist draußen</button>` : ''}</div>`;
+  } else muell = `<div class="tile muell"><div class="t-h">Müll</div><div class="m-what" style="margin-top:auto">Keine Termine eingetragen</div></div>`;
+  // Wäsche
+  const w = S.tasks.filter(isWaesche).map(t => ({ t, d: dueOf(t) })).filter(x => x.d).sort((a, b) => a.d.ts - b.d.ts)[0];
+  let wsh;
+  if (w && w.d.ts > d.getTime()) {
+    const m = /start:(\S+)/.exec(w.t.description || ''), st = m ? Date.parse(m[1]) : w.d.ts - 3600000;
+    const pc = Math.max(.03, Math.min(1, (d.getTime() - st) / (w.d.ts - st)));
+    const min = Math.round((w.d.ts - d.getTime()) / 60000);
+    const prog = (w.t.description || '').split(' · start:')[0].split('\n')[0].trim() || 'Wäsche';
+    wsh = `<div class="tile wsh" data-open="${esc(w.t.id)}"><div class="t-h">Wäsche</div>
+      <div class="w-ring">${ring(pc, 132, 'var(--waesche)')}<div><b>${min >= 60 ? Math.floor(min / 60) + ':' + pad(min % 60) : min}</b><span>${min >= 60 ? 'Std.' : 'Min.'}</span></div></div>
+      <div class="m-what">${esc(prog)} · fertig ${w.d.time}</div></div>`;
+  } else if (w) {
+    wsh = `<div class="tile wsh alert"><div class="t-h">Wäsche</div><div class="w-done">${I.waesche(64)}</div><div class="m-when">Fertig!</div>
+      <div class="m-what">${esc(w.t.content)}</div><button class="pill pri big" data-ck="${esc(w.t.id)}">Erledigt</button></div>`;
+  } else {
+    wsh = `<div class="tile wsh"><div class="t-h">Wäsche</div><div class="m-what" style="margin:4px 0 10px">Maschine starten</div>
+      <div class="w-progs">${PROGS.slice(0, 4).map((x, i) => `<button class="prog" data-prog="${i}"><b>${esc(x.n)}</b><span>${Math.floor(x.m / 60)}:${pad(x.m % 60)} h</span></button>`).join('')}</div></div>`;
+  }
+  // Demnächst
+  const soonT = S.tasks.filter(x => isH(x) && !isMuell(x) && !isWaesche(x) && !dailyDone(x) && dueOf(x) && dueOf(x).date > t0 && dueOf(x).date <= addDays(t0, 3))
+    .sort((a, b) => dueOf(a).ts - dueOf(b).ts).slice(0, 5);
+  const next = `<div class="tile next"><div class="t-h">Demnächst</div>${soonT.length ? `<div class="nx">${soonT.map(x => `<div class="nx-r" data-open="${esc(x.id)}"><span class="nx-d ${isTermin(x) ? 'term' : ''}">${esc(relDay(dueOf(x).date) === 'morgen' ? 'Morgen' : dayShort(dueOf(x).date).split(',')[0])}${dueOf(x).time ? ' ' + dueOf(x).time : ''}</span><b>${esc(x.content)}</b></div>`).join('')}</div>` : `<div class="m-what" style="margin-top:auto">Die nächsten Tage sind frei.</div>`}</div>`;
+
   $('#hub').innerHTML = `
-  <div class="col c1"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(today()))}</div></div>
-    ${muellCard()}${waescheCards()}${klaerenCards()}
-    ${!nextPickup() || nextPickup().day > addDays(today(), 1) ? (nextPickup() ? `<div class="card row-card"><div class="bins">${nextPickup().bins.map(binHTML).join('')}</div><div class="grow"><h3>Nächste Abfuhr</h3><div class="line">${esc(dayLong(nextPickup().day))}</div></div></div>` : '') : ''}
-    <button class="ibtn gear" id="hubGear" style="position:static;margin-top:auto;align-self:flex-start">${I.gear(22)}</button></div>
-  <div class="col scroll"><h2>Heute</h2>${dran.length ? `<div class="list">${dran.map(x => itemHTML(x, { sub: dueOf(x).time ? dueOf(x).time + ' Uhr' : (dueOf(x).date < today() ? 'noch offen' : '') })).join('')}</div>` : `<div class="card empty"><b>Nichts fällig.</b>Ruhehaus.</div>`}
-    ${morgen.length ? `<h2>Morgen</h2><div class="list">${morgen.map(x => itemHTML(x, { sub: dueOf(x).time ? dueOf(x).time + ' Uhr' : '' })).join('')}</div>` : ''}</div>
-  <div class="col"><h2><span style="color:var(--einkauf)">${I.einkauf(24)}</span>Einkauf · ${einkauf.length}</h2>
-    <div class="list" style="overflow-y:auto;min-height:0">${einkauf.length ? einkauf.map(t => itemHTML(t, { sub: '', who: false })).join('') : '<div class="empty"><b>Liste leer.</b>Kühlschrank voll?</div>'}</div>
-    <div class="addbig">${AND && AND.listen ? `<button class="pill" id="hubMic">${I.mic(22)}</button>` : ''}<button class="pill pri" id="hubAdd">+ Artikel</button></div></div>`;
+  <div class="tile clockt"><div class="c-g">${esc(greet())}</div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div>
+    <button class="ibtn gear" id="hubGear" aria-label="Einstellungen">${I.gear(24)}</button></div>
+  ${weatherTile()}
+  <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : 'Nichts geplant'}</div></div>
+      <div class="t-ring">${ring(pct, 76, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
+    <div class="t-list">${klaerenCards()}
+      ${dran.length ? `<div class="list">${dran.map(row).join('')}</div>` : ''}
+      ${offen.length ? `<div class="t-sec">Ohne Datum</div><div class="list">${offen.map(x => itemHTML(x, { sub: '' })).join('')}</div>` : ''}
+      ${!dran.length && !offen.length ? `<div class="t-free"><b>${done.length ? 'Alles geschafft.' : 'Nichts fällig.'}</b>${done.length ? 'Feierabend fürs Madhouse.' : 'Neue Aufgabe? Tippe unten auf „Neu“.'}</div>` : ''}
+      ${done.length ? `<div class="t-sec">Erledigt</div><div class="list dn">${done.map(dRow).join('')}</div>` : ''}</div>
+    <div class="t-add">${AND && AND.listen ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button></div></div>
+  ${muell}${wsh}${next}`;
   renderNight();
 }
 function isNight() { const h = now().getHours(); return h >= 21 || h < 6; }
@@ -496,7 +638,8 @@ function renderNight() {
   if (!on) return;
   const p = nextPickup();
   const tomorrow = p && p.day === addDays(today(), 1);
-  el.innerHTML = `<div class="clock">${hm(now())}</div>${tomorrow ? `<div class="bins">${p.bins.map(binHTML).join('')}</div><div class="nt">Morgen: ${esc(joinDe(p.bins.map(b => b[1])))}</div>` : ''}`;
+  const w = wxNow();
+  el.innerHTML = `<div class="clock">${hm(now())}</div>${w ? `<div class="nt">${deg(w.temp)} · ${esc(WXT[w.code] || '')}${w.tomorrow ? ` · morgen ${deg(w.tomorrow.max)}` : ''}</div>` : ''}${tomorrow ? `<div class="bins">${p.bins.map(binHTML).join('')}</div><div class="nt">Morgen: ${esc(joinDe(p.bins.map(b => b[1])))}</div>` : ''}`;
 }
 
 // ---------- Kopf und Navigation ----------
@@ -619,7 +762,7 @@ function parseInput(text) {
   }
   return { area, text: rest, due };
 }
-const TASKVERB = /\b(machen|putzen|anrufen|prüfen|abholen|bringen|zahlen|bezahlen|überweisen|reparieren|erledigen|schreiben|buchen|aufräumen|waschen|wechseln|mähen|saugen|staubsaugen|räumen|kündigen|bestellen|vereinbaren|klären|ausmisten|fragen|abgeben|einräumen|ausräumen|tauschen|streichen|gießen|backen|kochen|planen|organisieren|anmelden|abmelden|beantragen|zurückschicken|zurückgeben|wegbringen|sortieren|spülen|entkalken|reinigen)\b/i;
+const TASKVERB = /\b(machen|putzen|anrufen|prüfen|abholen|bringen|zahlen|bezahlen|überweisen|reparieren|erledigen|schreiben|buchen|aufräumen|waschen|wechseln|mähen|saugen|staubsaugen|räumen|kündigen|bestellen|vereinbaren|klären|ausmisten|fragen|abgeben|einräumen|ausräumen|tauschen|streichen|gießen|backen|kochen|planen|organisieren|anmelden|abmelden|beantragen|zurückschicken|zurückgeben|wegbringen|sortieren|spülen|entkalken|reinigen|raus|rausbringen|rausstellen|reinholen|leeren|ausleeren|füttern|wischen|lüften|bügeln|falten|aufhängen|abhängen|abwaschen|einkaufen|ablesen|auffüllen|nachfüllen)\b/i;
 const UNITS = [['', 'Stück'], ['g', 'g'], ['kg', 'kg'], ['ml', 'ml'], ['l', 'l'], ['Pck.', 'Packung'], ['Fl.', 'Flasche'], ['Dose', 'Dose'], ['Glas', 'Glas'], ['Becher', 'Becher'], ['Bund', 'Bund']];
 const AREAS = [['einkauf', 'Einkauf'], ['aufgabe', 'Aufgabe'], ['putzplan', 'Putzplan'], ['termin', 'Termin']];
 function saveParsed(p) {
@@ -675,7 +818,7 @@ function openTask(id) {
     ${e ? `<div class="field"><label>Menge</label><div class="qtyrow"><button class="qb" id="qMinus" aria-label="Weniger">−</button><input id="qN" inputmode="decimal" autocomplete="off"><button class="qb" id="qPlus" aria-label="Mehr">+</button></div>
       <div class="seg" id="qUnits" style="margin-top:10px">${UNITS.map(([k, n]) => `<button class="chip" data-unit="${esc(k)}">${esc(n)}</button>`).join('')}</div></div>` : ''}
     ${e ? `<div class="field"><label>Abteilung</label><div class="seg">${SEC_E.map(n => `<button class="chip ${secNameE(t.section_id) === n ? 'on' : ''}" data-mv="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>`
-      : `<div class="field"><label>Fällig${dueText(t) ? ' · jetzt ' + esc(dueText(t)) : ''}</label><div class="seg">${[['heute', 'Heute'], ['morgen', 'Morgen'], ['übermorgen', 'Übermorgen'], ['nächsten Samstag', 'Samstag'], ['no date', 'Ohne Datum']].map(([k, n]) => `<button class="chip" data-due="${k}">${n}</button>`).join('')}</div></div>`}
+      : `<div class="field"><label>Fällig${dueText(t) ? ' · jetzt ' + esc(dueText(t)) : ''}</label><div class="seg">${[['heute', 'Heute'], ['morgen', 'Morgen'], ['übermorgen', 'Übermorgen'], ['nächsten Samstag', 'Samstag'], ['täglich', 'Täglich'], ['no date', 'Ohne Datum']].map(([k, n]) => `<button class="chip" data-due="${k}">${n}</button>`).join('')}</div></div>`}
     ${!e && S.cfg.shared && S.collab.length > 1 ? `<div class="field"><label>Wer kümmert sich?</label><div class="seg">${S.collab.map(c => `<button class="chip ${cur === c.id ? 'on' : ''}" data-as="${esc(c.id)}">${esc(c.name.split(' ')[0])}</button>`).join('')}<button class="chip ${!cur || cur === 'null' ? 'on' : ''}" data-as="">Beide</button></div></div>` : ''}
     <div class="btnrow"><button class="pill" id="tDel">Löschen</button><button class="pill pri" id="tSave">Fertig</button></div>`);
   const name = $('#tName');
@@ -721,6 +864,7 @@ function openTask(id) {
     else if (k === 'morgen') local = { date: addDays(ymd(base), 1) };
     else if (k === 'übermorgen') local = { date: addDays(ymd(base), 2) };
     else if (k === 'nächsten Samstag') { let d = ymd(base); do { d = addDays(d, 1); } while (new Date(d + 'T12:00').getDay() !== 6); local = { date: d }; }
+    else if (k === 'täglich') { updateTask(t, { due_string: 'jeden Tag', due_lang: 'de' }, { due: { date: ymd(base), is_recurring: true, string: 'jeden Tag' } }); return fin(); }
     const body = local ? { due_date: local.date } : { due_string: 'no date', due_lang: 'en' };
     updateTask(t, body, { due: local });
     fin();
@@ -745,6 +889,7 @@ function openSettings() {
     <div class="field"><label>Anzeige</label><div class="seg">
       <button class="chip ${S.hub ? 'on' : ''}" id="sHub">Tablet-Hub</button>
       ${[['auto', 'Design automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, n]) => `<button class="chip ${theme === k ? 'on' : ''}" data-theme="${k}">${n}</button>`).join('')}</div></div>
+    <div class="field"><label>Wetter-Ort (Tablet-Hub)</label><div class="inp"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo">${I.send(22)}</button></div></div>
     <div class="field"><label>Reihenfolge im Laden</label><div class="note">Lernt beim Einkaufen mit: Was du zuerst abhakst, steht beim nächsten Mal oben. Je Markt eigene Reihenfolge.</div>
       <div class="chips"><button class="chip" id="sOrder">Reihenfolge für ${esc(S.store)} zurücksetzen</button></div></div>
     ${!AND ? `<div class="field"><label>Auf dem iPhone installieren</label><div class="note">In Safari auf „Teilen“ tippen, dann „Zum Home-Bildschirm“. Danach startet Madhouse wie eine App, im Vollbild.</div></div>` : ''}
@@ -754,6 +899,18 @@ function openSettings() {
   $('#sSync').onclick = async () => { closeSheet(); await discover(false).catch(() => { }); sync(true); };
   $('#sOut').onclick = () => { if (!confirmOut()) return; localStorage.clear(); location.reload(); };
   $('#sHub').onclick = () => { S.hub = !S.hub; LS.set('hub', S.hub); closeSheet(); render(); };
+  const wxSet = async () => {
+    const n = $('#sWx').value.trim(); if (!n) return;
+    try {
+      const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?count=1&language=de&name=' + encodeURIComponent(n));
+      const j = await r.json(), g = j.results && j.results[0];
+      if (!g) return toast('Ort nicht gefunden');
+      LS.set('wxloc', { name: g.name, lat: g.latitude, lon: g.longitude }); WX = null; LS.set('wx', null);
+      toast('Wetter für ' + g.name); loadWeather(true);
+    } catch (e) { toast('Keine Verbindung'); }
+  };
+  $('#sWxGo').onclick = wxSet;
+  $('#sWx').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wxSet(); } });
   $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); LS.set('order-manual-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
   $$('[data-sstore]').forEach(b => b.onclick = () => { S.store = b.dataset.sstore; LS.set('store', S.store); openSettings(); render(); });
   $$('[data-theme]').forEach(b => b.onclick = () => { S.theme = b.dataset.theme; LS.set('theme', S.theme); applyTheme(); openSettings(); });
