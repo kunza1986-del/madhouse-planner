@@ -234,6 +234,7 @@ function addTask(body, extra) {
   else if (body.due_date) t.due = { date: body.due_date };
   else if (body.due_string) t.due = { string: body.due_string };
   S.tasks.push(t);
+  RECENT[tmp] = Date.now();
   q({ op: 'add', tmp, body });
   return t;
 }
@@ -356,11 +357,13 @@ function srcHTML(t) {
   return '';
 }
 const GRIP = `<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="6" cy="4" r="1.6"/><circle cx="12" cy="4" r="1.6"/><circle cx="6" cy="9" r="1.6"/><circle cx="12" cy="9" r="1.6"/><circle cx="6" cy="14" r="1.6"/><circle cx="12" cy="14" r="1.6"/></svg>`;
+const RECENT = {};
 function itemHTML(t, opts = {}) {
   const sub = opts.sub != null ? opts.sub : dueText(t);
   let name = t.content, qty = '';
   if (isE(t)) { const m = SORT.menge(t.content); name = m.name; const k = SORT.mengeKurz(m); if (k) qty = `<span class="qty" data-open="${esc(t.id)}">${esc(k)}</span>`; }
-  return `<div class="it" data-id="${esc(t.id)}"><button class="ck" data-ck="${esc(t.id)}" aria-label="Abhaken"></button>
+  const ent = RECENT[t.id] && Date.now() - RECENT[t.id] < 700 ? ' entering' : '';
+  return `<div class="it${ent}" data-id="${esc(t.id)}"><button class="ck" data-ck="${esc(t.id)}" aria-label="Abhaken"></button>
     <div class="tx" data-open="${esc(t.id)}"><b>${esc(name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${qty}${srcHTML(t)}${isE(t) ? '' : personHTML(t)}${opts.grip ? `<span class="grip" aria-label="Verschieben">${GRIP}</span>` : ''}</div>`;
 }
 const nameOf = t => SORT.menge(t.content).name.toLowerCase();
@@ -371,9 +374,9 @@ function muellCard(big) {
   if (!p || p.day > addDays(today(), 1)) return '';
   const names = joinDe(p.bins.map(b => b[1]));
   const when = p.day === today() ? 'Heute' : 'Morgen';
-  return `<div class="card row-card"><div class="bins">${p.bins.map(binHTML).join('')}</div>
-    <div class="grow"><h3>${when}: ${esc(names)}</h3><div class="line">${p.day === today() ? 'Abfuhr heute früh' : 'Heute Abend rausstellen'}</div></div>
-    <button class="pill" data-muell="${esc(p.day)}">Ich hab’s</button></div>`;
+  return `<div class="card row-card mcard"><div class="bins">${p.bins.map(binHTML).join('')}</div>
+    <div class="grow"><h3>${p.day === today() ? 'Heute Abfuhr' : 'Heute Abend raus'}</h3><div class="line">${esc(names)}</div></div>
+    <button class="pill sm" data-muell="${esc(p.day)}">Erledigt</button></div>`;
 }
 function waescheCards() {
   return S.tasks.filter(isWaesche).map(t => {
@@ -398,7 +401,7 @@ function waescheCards() {
 function klaerenCards() {
   return S.tasks.filter(isKlaeren).map(t => {
     const quote = (t.description || '').replace(/Aus Plaud-Diktat vom[^\n]*/i, '').trim() || t.content.replace(/^Zu klären:\s*/i, '');
-    return `<div class="card tint"><h3>${I.mic(18)} Zu klären · Diktat</h3><div class="line">„${esc(quote)}“</div>
+    return `<div class="card tint klc"><h3>${I.mic(18)} „${esc(quote)}“</h3><div class="line">Aus einem Plaud-Diktat. Was ist das?</div>
       <div class="chips"><button class="chip" data-kl="einkauf" data-id="${esc(t.id)}">Einkauf</button><button class="chip" data-kl="aufgabe" data-id="${esc(t.id)}">Aufgabe</button><button class="chip" data-kl="weg" data-id="${esc(t.id)}">Verwerfen</button></div></div>`;
   }).join('');
 }
@@ -412,10 +415,12 @@ function heuteDran() {
 function renderHeute() {
   const dran = heuteDran().filter(pFilter);
   const einkauf = S.tasks.filter(isE);
-  let h = klaerenCards() + muellCard() + waescheCards();
-  h += personBar() + `<div class="sec">Heute dran</div>`;
+  let h = muellCard() + personBar() + `<div class="sec">Heute dran</div>`;
   h += dran.length ? `<div class="list">${dran.map(x => itemHTML(x, { sub: (dueOf(x).time ? dueOf(x).time + ' Uhr' : '') + (dueOf(x).date < today() ? (dueOf(x).time ? ' · ' : '') + 'noch offen' : '') })).join('')}</div>`
     : `<div class="card empty"><b>Nichts fällig.</b>Das Madhouse ist heute ein Ruhehaus.</div>`;
+  const kl = klaerenCards(), ws = waescheCards();
+  if (kl) h += `<div class="sec">Zu klären</div>` + kl;
+  if (ws) h += `<div class="sec">Wäsche</div>` + ws;
   const morgen = S.tasks.filter(isAufgabe).filter(pFilter).filter(x => { const d = dueOf(x); return d && d.date === addDays(today(), 1) && !dailyDone(x); });
   if (morgen.length) h += `<div class="sec">Morgen</div><div class="list">${morgen.map(x => itemHTML(x, { sub: dueOf(x).time ? dueOf(x).time + ' Uhr' : '' })).join('')}</div>`;
   const offen = undated().filter(pFilter);
@@ -433,7 +438,7 @@ function renderEinkauf() {
   let h = `<div class="storebar">${S.stores.map(s => `<button class="chip ${s === S.store ? 'on' : ''}" data-store="${s}">${s}</button>`).join('')}<span class="grow"></span>
     <button class="pill ${S.shop ? '' : 'pri'}" id="bShop">${S.shop ? 'Fertig' : 'Einkaufen'}</button></div>`;
   if (!S.shop) {
-    h += `<div class="inp" style="margin-bottom:10px"><input id="eAdd" placeholder="Artikel hinzufügen" enterkeyhint="done" autocomplete="off">${AND && AND.listen ? `<button class="ibtn" data-mic="eAdd">${I.mic(22)}</button>` : ''}<button class="go" id="eAddGo" aria-label="Hinzufügen">${I.plus(22)}</button></div>`;
+    h += `<div class="inp" style="margin-bottom:10px"><input id="eAdd" placeholder="Artikel hinzufügen" enterkeyhint="done" autocomplete="off">${canListen() ? `<button class="ibtn" data-mic="eAdd" aria-label="Sprechen">${I.mic(22)}</button>` : ''}<button class="go" id="eAddGo" aria-label="Hinzufügen">${I.plus(22)}</button></div>`;
     const have = new Set(items.map(nameOf));
     const sug = Object.entries(S.freq).filter(([n]) => !have.has(n.toLowerCase())).sort((a, b) => b[1] - a[1]).slice(0, 6);
     if (sug.length) h += `<div class="sugg" style="margin:0 0 6px">${sug.map(([n]) => `<button class="chip" data-sug="${esc(n)}">+ ${esc(n)}</button>`).join('')}</div>`;
@@ -443,8 +448,8 @@ function renderEinkauf() {
   for (const g of order) {
     if (!groups[g]) continue;
     groups[g].sort((a, b) => orderKey(a) - orderKey(b));
-    h += `<div class="grp" data-sec="${esc(g)}"><div class="sec"><span class="dot" style="background:${SEC_COL[g]}"></span>${esc(g)}<span class="grow"></span><span class="grip" aria-label="Abteilung verschieben">${GRIP}</span></div>
-      <div class="list" data-sec="${esc(g)}">${groups[g].map(t => itemHTML(t, { sub: '', who: false, grip: true })).join('')}</div></div>`;
+    h += `<div class="grp" data-sec="${esc(g)}"><div class="sec"><span class="dot" style="background:${SEC_COL[g]}"></span>${esc(g)}</div>
+      <div class="list" data-sec="${esc(g)}">${groups[g].map(t => itemHTML(t, { sub: '', who: false })).join('')}</div></div>`;
   }
   h += `</div>`;
   const done = S.done.day === today() ? S.done.items.filter(x => x.project_id === S.cfg.einkauf) : [];
@@ -709,7 +714,7 @@ function fleetState(reg) {
 }
 // Karte: Web-Mercator wie in KARTE (0,1°)
 const MY = lat => -10 * (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
-function fleetMap(w, h) {
+function fleetMap(w, h, compact) {
   const pts = FLEET.map(r => FL[r]).filter(Boolean).map(f => [f.lon * 10, MY(f.lat)]);
   pts.push([APS.EDRY[1] * 10, MY(APS.EDRY[0])]);
   let x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0])), y0 = Math.min(...pts.map(p => p[1])), y1 = Math.max(...pts.map(p => p[1]));
@@ -730,7 +735,7 @@ function fleetMap(w, h) {
     const x = st.f.lon * 10, y = MY(st.f.lat);
     if (st.k === 'air') {
       marks += plane(x, y, Math.round(st.f.trk), true);
-      labels += `<text x="${(x + 14 * sc).toFixed(1)}" y="${(y - 6 * sc).toFixed(1)}" font-size="${(13 * sc).toFixed(2)}" class="fl-lab">${r.slice(2)}</text><text x="${(x + 14 * sc).toFixed(1)}" y="${(y + 9 * sc).toFixed(1)}" font-size="${(11 * sc).toFixed(2)}" class="fl-sub">FL${String(Math.round(st.f.alt / 100)).padStart(3, '0')}</text>`;
+      labels += compact ? `<text x="${(x + 12 * sc).toFixed(1)}" y="${(y + 4 * sc).toFixed(1)}" font-size="${(12 * sc).toFixed(2)}" class="fl-lab">${r.slice(2)}</text>` : `<text x="${(x + 14 * sc).toFixed(1)}" y="${(y - 6 * sc).toFixed(1)}" font-size="${(13 * sc).toFixed(2)}" class="fl-lab">${r.slice(2)}</text><text x="${(x + 14 * sc).toFixed(1)}" y="${(y + 9 * sc).toFixed(1)}" font-size="${(11 * sc).toFixed(2)}" class="fl-sub">FL${String(Math.round(st.f.alt / 100)).padStart(3, '0')}</text>`;
     } else {
       const k = st.ap || r;
       const ap = st.ap && APS[st.ap];
@@ -740,7 +745,7 @@ function fleetMap(w, h) {
   for (const k in ground) {
     const g = ground[k];
     marks += `<circle cx="${g.x.toFixed(1)}" cy="${g.y.toFixed(1)}" r="${(7 * sc).toFixed(2)}" class="fl-gnd"/><text x="${g.x.toFixed(1)}" y="${(g.y + 3.6 * sc).toFixed(1)}" font-size="${(9 * sc).toFixed(2)}" text-anchor="middle" class="fl-n">${g.regs.length}</text>`;
-    labels += `<text x="${(g.x + 11 * sc).toFixed(1)}" y="${(g.y - 2 * sc).toFixed(1)}" font-size="${(12.5 * sc).toFixed(2)}" class="fl-lab">${esc(g.ap || '')}</text><text x="${(g.x + 11 * sc).toFixed(1)}" y="${(g.y + 11 * sc).toFixed(1)}" font-size="${(10.5 * sc).toFixed(2)}" class="fl-sub">${esc(g.regs.join(' · '))}</text>`;
+    if (!compact) labels += `<text x="${(g.x + 11 * sc).toFixed(1)}" y="${(g.y - 2 * sc).toFixed(1)}" font-size="${(12.5 * sc).toFixed(2)}" class="fl-lab">${esc(g.ap || '')}</text><text x="${(g.x + 11 * sc).toFixed(1)}" y="${(g.y + 11 * sc).toFixed(1)}" font-size="${(10.5 * sc).toFixed(2)}" class="fl-sub">${esc(g.regs.join(' · '))}</text>`;
   }
   const ed = [APS.EDRY[1] * 10, MY(APS.EDRY[0])];
   const home = `<rect x="${(ed[0] - 4 * sc).toFixed(1)}" y="${(ed[1] - 4 * sc).toFixed(1)}" width="${(8 * sc).toFixed(2)}" height="${(8 * sc).toFixed(2)}" transform="rotate(45 ${ed[0].toFixed(1)} ${ed[1].toFixed(1)})" class="fl-home"/>`;
@@ -749,27 +754,24 @@ function fleetMap(w, h) {
 }
 function fleetTile() {
   loadFleet();
-  const order = { air: 0, gnd: 1, lost: 2, none: 3 };
-  const regs = FLEET.slice().sort((x, y) => order[fleetState(x).k] - order[fleetState(y).k]);
-  const cards = regs.map(r => {
-    const st = fleetState(r);
-    const reg = `<b class="jc-reg">${r}</b>`;
-    if (st.k === 'air') {
-      const route = `<span class="jc-ap">${esc(st.org || '····')}</span><span class="jc-line"><i style="width:${st.pct != null ? Math.round(st.pct * 100) : 0}%"></i><em style="left:${st.pct != null ? Math.round(st.pct * 100) : 50}%">${PLANE_MINI}</em></span><span class="jc-ap">${esc(st.dst || '····')}</span>`;
-      const info = [st.txt, st.eta ? 'an ' + hm(st.eta) : (st.f.dep ? 'seit ' + dur(Date.now() - st.f.dep) : ''), st.sub].filter(Boolean).join(' · ');
-      return `<div class="jc air"><div class="jc-top">${reg}<span class="jc-st air">In der Luft</span></div><div class="jc-route">${route}</div><div class="jc-info">${esc(info)}${st.f.dstSrc === 'sink' ? ' · Ziel geschätzt' : ''}</div></div>`;
-    }
-    if (st.k === 'gnd') {
-      const since = new Date(st.since);
-      return `<div class="jc"><div class="jc-top">${reg}<span class="jc-st gnd">Am Boden</span></div><div class="jc-info"><b>${esc(st.ap || '–')}</b> · seit ${relDay(ymd(since)) === 'heute' ? hm(since) + ' Uhr' : dayShort(ymd(since))}</div></div>`;
-    }
-    if (st.k === 'lost') return `<div class="jc"><div class="jc-top">${reg}<span class="jc-st lost">Kein Signal</span></div><div class="jc-info">${st.ap ? 'zuletzt bei ' + esc(st.ap) + ' · ' : ''}${esc(st.txt.replace('Signal weg ', ''))} Uhr</div></div>`;
-    return `<div class="jc"><div class="jc-top">${reg}<span class="jc-st">–</span></div><div class="jc-info">Noch keine Position</div></div>`;
+  const st = Object.fromEntries(FLEET.map(r => [r, fleetState(r)]));
+  const air = FLEET.filter(r => st[r].k === 'air');
+  const cards = air.map(r => {
+    const x = st[r];
+    const pc = x.pct != null ? Math.round(x.pct * 100) : null;
+    const route = `<span class="jc-ap">${esc(x.org || '····')}</span><span class="jc-line"><i style="width:${pc != null ? pc : 0}%"></i><em style="left:${pc != null ? pc : 50}%">${PLANE_MINI}</em></span><span class="jc-ap">${esc(x.dst || '····')}</span>`;
+    const info = [x.txt, x.eta ? 'an ' + hm(x.eta) : (x.f.dep ? 'seit ' + dur(Date.now() - x.f.dep) : '')].filter(Boolean).join(' · ');
+    return `<div class="jc air"><div class="jc-top"><b class="jc-reg">${r}</b>${pc != null ? `<span class="jc-pc">${pc} %</span>` : ''}</div><div class="jc-route">${route}</div><div class="jc-info">${esc(info)}${x.f.dstSrc === 'sink' ? ' · Ziel geschätzt' : ''}</div></div>`;
   }).join('');
-  const nAir = FLEET.filter(r => fleetState(r).k === 'air').length;
-  return `<div class="tile fleet"><div class="fl-mapbox">${fleetMap(350, 260)}<div class="fl-head"><div class="t-h">SCA-Flotte</div><div class="fl-cnt">${nAir ? `${nAir} in der Luft` : 'alle am Boden'}</div></div></div>
-    <div class="fl-cards">${cards}</div>
-    <div class="fl-foot">${flErr ? esc(flErr) + ' · ' : ''}adsb.lol (ODbL) · Natural Earth</div></div>`;
+  const byAp = {};
+  FLEET.filter(r => st[r].k === 'gnd').forEach(r => (byAp[st[r].ap || '–'] = byAp[st[r].ap || '–'] || []).push(r.slice(2)));
+  const lost = FLEET.filter(r => st[r].k === 'lost'), none = FLEET.filter(r => st[r].k === 'none');
+  const gnd = Object.keys(byAp).sort((a, b) => (a === 'EDRY' ? -1 : b === 'EDRY' ? 1 : a.localeCompare(b))).map(ap => `<div class="fg-r"><b>${esc(ap)}</b><span>${byAp[ap].join(' · ')}</span></div>`).join('')
+    + (lost.length ? `<div class="fg-r lost"><b>Signal weg</b><span>${lost.map(r => r.slice(2) + (st[r].ap ? ' (' + st[r].ap + ')' : '')).join(' · ')}</span></div>` : '')
+    + (none.length ? `<div class="fg-r none"><b>Unbekannt</b><span>${none.map(r => r.slice(2)).join(' · ')}</span></div>` : '');
+  return `<div class="tile fleet"><div class="fl-mapbox">${fleetMap(380, 110, true)}<div class="fl-head"><div class="t-h">SCA-Flotte</div><div class="fl-cnt">${air.length ? `${air.length} in der Luft` : 'alle am Boden'}</div></div></div>
+    <div class="fl-cards">${cards}${gnd ? `<div class="fg"><div class="fg-h">Am Boden</div>${gnd}</div>` : ''}</div>
+    ${flErr ? `<div class="fl-foot">${esc(flErr)}</div>` : ''}</div>`;
 }
 const PLANE_MINI = `<svg width="16" height="16" viewBox="-14 -14 28 28"><path transform="rotate(90)" d="M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z" fill="#fff"/></svg>`;
 const dur = ms => { const m = Math.round(ms / 60000); return m >= 60 ? Math.floor(m / 60) + ':' + pad(m % 60) + ' h' : m + ' min'; };
@@ -846,8 +848,8 @@ function parseTimer(text) {
 }
 function timerTile() {
   const rows = TIMERS.map(t => { const left = t.end - Date.now(); return `<div class="tm-r ${left <= 0 ? 'ring' : ''}"><div class="tm-n">${esc(t.name)}</div><div class="tm-l" data-tml="${t.id}">${fmtLeft(left)}</div><button class="tm-x" data-tmx="${t.id}" aria-label="Timer stoppen">×</button><div class="tm-bar"><i data-tmb="${t.id}" style="width:${Math.max(0, Math.min(100, 100 * (1 - left / t.total))).toFixed(1)}%"></i></div></div>`; }).join('');
-  return `<div class="tile timer"><div class="t-h">Timer</div>${rows ? `<div class="tm-list">${rows}</div>` : ''}
-    <div class="tm-q ${rows ? 'sm' : ''}">${[3, 5, 10, 15, 30].map(m => `<button data-tmq="${m}">${m}<small>min</small></button>`).join('')}<button data-tmc="1" class="tm-c">${I.plus(18)}</button></div></div>`;
+  return `<div class="tile timer"><div class="tm-head"><div class="t-h">Timer</div>${rows ? `<button class="tm-add" data-tmc="1">${I.plus(18)} Neu</button>` : ''}</div>${rows ? `<div class="tm-list">${rows}</div>` : `
+    <div class="tm-q">${[3, 5, 10, 15, 30].map(m => `<button data-tmq="${m}">${m}<small>min</small></button>`).join('')}<button data-tmc="1" class="tm-c">${I.plus(18)}</button></div>`}</div>`;
 }
 const TM_PRESETS = [['Eier', 7], ['Nudeln', 9], ['Pizza', 12], ['Reis', 20], ['Tee', 4], ['Backofen', 30], ['Fläschchen', 3], ['Mittagsschlaf', 60]];
 function openTimer() {
@@ -1092,12 +1094,12 @@ function renderHub() {
   <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : esc(dayLong(t0))}</div></div>
       <div class="t-ring">${ring(pct, 64, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
     <div class="t-list">${tl}</div>
-    <div class="t-add">${AND && AND.listen ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button></div></div>
+    <div class="t-add">${canListen() ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button><button class="pill" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div></div>
   <div class="tile cw ${w ? 'wx-' + (w.day ? wxKind(w.code) : 'night') : 'wx-cloud'}">
-    <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div></div><button class="ibtn gear" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div>
-    ${w ? `<div class="cw-wx"><div class="wx-ic">${wxIcon(w.code, w.day, 72)}</div><div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${esc(WXT[w.code] || '')}</div></div>
-      <div class="wx-side"><div><b>${deg(w.max)}</b> / ${deg(w.min)}</div><div>Regen ${w.rain != null ? w.rain : 0} %</div></div></div>
-      <div class="wx-hours">${w.hours.slice(0, 3).map(h => `<div><span>${h.t}</span>${wxIcon(h.code, h.day, 26)}<b>${deg(h.temp)}</b></div>`).join('')}${w.tomorrow ? `<div class="wx-tm"><span>Morgen</span>${wxIcon(w.tomorrow.code, 1, 26)}<b>${deg(w.tomorrow.max)}</b></div>` : ''}</div>` : '<div class="wx-wait">Wetter wird geladen …</div>'}</div>
+    <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div></div>
+      ${w ? `<div class="cw-now">${wxIcon(w.code, w.day, 58)}<div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${deg(w.max)} / ${deg(w.min)}</div></div></div>` : ''}</div>
+    ${w ? `<div class="wx-hours">${w.hours.slice(0, 3).map(h => `<div><span>${h.t}</span>${wxIcon(h.code, h.day, 28)}<b>${deg(h.temp)}</b></div>`).join('')}${w.tomorrow ? `<div class="wx-tm"><span>Morgen</span>${wxIcon(w.tomorrow.code, 1, 28)}<b>${deg(w.tomorrow.max)}</b></div>` : ''}</div>` : '<div class="wx-wait">Wetter wird geladen …</div>'}
+</div>
   ${timerTile()}
   ${muell}
   ${calTile()}
@@ -1259,19 +1261,22 @@ function saveParsed(p) {
 function openAdd(pre) {
   let p = parseInput(pre || '');
   let forced = null, fp = null;
-  sheet(`<h2>Neuer Eintrag</h2>
-    <div class="inp"><input id="qIn" placeholder="Milch, Eier · Bad putzen jeden Samstag · Kinderarzt Di 9 Uhr" enterkeyhint="done" autocomplete="off" value="${esc(pre || '')}">${AND && AND.listen ? `<button class="ibtn" data-mic="qIn">${I.mic(22)}</button>` : ''}<button class="go" id="qGo">${I.send(22)}</button></div>
-    <div class="chips" id="qChips"></div><div class="chips" id="qPers"></div><div class="sugg" id="qSugg"></div>
-    <p class="note" style="margin-top:14px">Mehrere Artikel mit Komma oder „und“. Datum und „jeden …“ werden erkannt; ein Tipp auf den Bereich ändert die Zuordnung.</p>`);
+  sheet(`<h2>Neu</h2>
+    <div class="inp"><input id="qIn" placeholder="z. B. Milch, Eier · Bad putzen jeden Samstag" enterkeyhint="done" autocomplete="off" value="${esc(pre || '')}">${canListen() ? `<button class="ibtn" data-mic="qIn" aria-label="Sprechen">${I.mic(22)}</button>` : ''}<button class="go" id="qGo" aria-label="Speichern">${I.send(22)}</button></div>
+    <div class="q-det" id="qDet"></div>
+    <div class="seg q-area" id="qChips"></div><div class="q-pers" id="qPers"></div><div class="sugg" id="qSugg"></div>`);
   const inp = $('#qIn');
   const upd = () => {
     p = parseInput(inp.value);
     if (forced) p.area = forced;
     if (fp !== null) p.person = fp; else if (!p.person && S.person) p.person = S.person;
-    $('#qPers').innerHTML = inp.value.trim() && p.area !== 'einkauf' ? `<span class="note" style="margin:0 4px 0 2px">Für</span>` + [['', 'Alle']].concat(PEOPLE).map(([k, n, c]) => `<button class="pchip sm ${p.person === k ? 'on' : ''}" data-qp="${k}" style="--pc:${c || 'var(--brand)'}">${k ? '<i></i>' : ''}${esc(n)}</button>`).join('') : '';
-    $('#qChips').innerHTML = inp.value.trim() ? AREAS.map(([k, n]) => `<button class="chip ${p.area === k ? 'fill' : ''}" data-area="${k}">${n}</button>`).join('') + (p.due && p.area !== 'einkauf' ? `<span class="chip on">${esc(p.due)}</span>` : '') : '';
-    const top = Object.entries(S.freq).sort((a, b) => b[1] - a[1]).map(e => e[0]).filter(n => !S.tasks.some(t => isE(t) && nameOf(t) === n.toLowerCase())).slice(0, 5);
-    $('#qSugg').innerHTML = !inp.value.trim() && top.length ? top.map(n => `<button class="chip" data-qsug="${esc(n)}">+ ${esc(n)}</button>`).join('') : '';
+    const has = !!inp.value.trim(), tmr = has && parseTimer(inp.value);
+    const an = { einkauf: 'Einkauf', aufgabe: 'Aufgabe', putzplan: 'Putzplan', termin: 'Termin' }[p.area];
+    $('#qDet').innerHTML = !has ? '' : tmr ? `Timer · ${Math.round(tmr.sec / 60)} min${tmr.name ? ' · ' + esc(tmr.name) : ''}` : `<b>${an}</b>${p.due && p.area !== 'einkauf' ? ' · ' + esc(p.due) : ''}${p.person && p.area !== 'einkauf' ? ' · für ' + esc(pInfo(p.person)[1]) : ''}`;
+    $('#qChips').innerHTML = has && !tmr ? AREAS.map(([k, n]) => `<button class="chip ${p.area === k ? 'on' : ''}" data-area="${k}">${n}</button>`).join('') : '';
+    $('#qPers').innerHTML = has && !tmr && p.area !== 'einkauf' ? [['', 'Familie', '']].concat(PEOPLE).map(([k, n, c]) => `<button class="pchip ${p.person === k ? 'on' : ''}" data-qp="${k}" style="--pc:${c || 'var(--muted)'}">${k ? '<i></i>' : ''}${esc(n)}</button>`).join('') : '';
+    const top = Object.entries(S.freq).sort((a, b) => b[1] - a[1]).map(e => e[0]).filter(n => !S.tasks.some(t => isE(t) && nameOf(t) === n.toLowerCase())).slice(0, 6);
+    $('#qSugg').innerHTML = !has && top.length ? `<div class="sec" style="margin:14px 0 6px">Oft gekauft</div>` + top.map(n => `<button class="chip" data-qsug="${esc(n)}">+ ${esc(n)}</button>`).join('') : '';
   };
   inp.addEventListener('input', () => { forced = null; upd(); });
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(); } });
@@ -1304,7 +1309,7 @@ function openTask(id) {
       <div class="seg" id="qUnits" style="margin-top:10px">${UNITS.map(([k, n]) => `<button class="chip" data-unit="${esc(k)}">${esc(n)}</button>`).join('')}</div></div>` : ''}
     ${e ? `<div class="field"><label>Abteilung</label><div class="seg">${SEC_E.map(n => `<button class="chip ${secNameE(t.section_id) === n ? 'on' : ''}" data-mv="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>`
       : `<div class="field"><label>Fällig${dueText(t) ? ' · jetzt ' + esc(dueText(t)) : ''}</label><div class="seg">${[['heute', 'Heute'], ['morgen', 'Morgen'], ['übermorgen', 'Übermorgen'], ['nächsten Samstag', 'Samstag'], ['täglich', 'Täglich'], ['no date', 'Ohne Datum']].map(([k, n]) => `<button class="chip" data-due="${k}">${n}</button>`).join('')}</div></div>`}
-    ${!e && !isMuell(t) ? `<div class="field"><label>Für wen?</label><div class="seg">${[['', 'Alle', '']].concat(PEOPLE).map(([k, n, c]) => `<button class="pchip ${personOf(t) === k ? 'on' : ''}" data-tp="${k}" style="--pc:${c || 'var(--brand)'}">${k ? '<i></i>' : ''}${esc(n)}</button>`).join('')}</div></div>` : ''}
+    ${!e && !isMuell(t) ? `<div class="field"><label>Für wen?</label><div class="seg">${[['', 'Familie', '']].concat(PEOPLE).map(([k, n, c]) => `<button class="pchip ${personOf(t) === k ? 'on' : ''}" data-tp="${k}" style="--pc:${c || 'var(--brand)'}">${k ? '<i></i>' : ''}${esc(n)}</button>`).join('')}</div></div>` : ''}
     <div class="btnrow"><button class="pill" id="tDel">Löschen</button><button class="pill pri" id="tSave">Fertig</button></div>`);
   const name = $('#tName');
   let fin = () => { const v = name.value.trim(); if (v && v !== t.content) updateTask(t, { content: v }); closeSheet(); };
@@ -1364,27 +1369,35 @@ function closeSheet() { $('#ov').classList.remove('on'); document.activeElement 
 $('#ov').addEventListener('click', e => { if (e.target.id === 'ov') closeSheet(); });
 
 function openSettings() {
-  const masked = S.token ? S.token.slice(0, 4) + '…' + S.token.slice(-4) : '';
   const theme = S.theme;
   sheet(`<h2>Einstellungen</h2>
-    <div class="card"><h3>${esc(S.me ? S.me.name : 'Todoist')}</h3><div class="line">Verbunden mit Todoist · ${esc(masked)}${S.cfg.shared ? ' · Listen geteilt' : ' · Listen noch nicht geteilt'}</div>
-      <div class="line" style="margin-top:6px">Zuletzt synchron: ${S.lastSync ? hm(new Date(S.lastSync)) + ' Uhr' : '–'}${S.queue.length ? ` · ${S.queue.length} Änderung(en) warten` : ''}</div>
-      <div class="chips"><button class="chip" id="sSync">Jetzt synchronisieren</button><button class="chip" id="sOut">Abmelden</button></div></div>
-    <div class="field"><label>Standard-Markt</label><div class="seg">${S.stores.map(s => `<button class="chip ${s === S.store ? 'on' : ''}" data-sstore="${s}">${s}</button>`).join('')}</div></div>
-    <div class="field"><label>Anzeige</label><div class="seg">
-      <button class="chip ${S.hub ? 'on' : ''}" id="sHub">Tablet-Hub</button>
-      ${[['auto', 'Design automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, n]) => `<button class="chip ${theme === k ? 'on' : ''}" data-theme="${k}">${n}</button>`).join('')}</div></div>
-    <div class="field"><label>Tablet-Hub</label><div class="chips"><button class="chip" id="sCal">Familienkalender${CALS.length ? ' (' + CALS.length + ')' : ''}</button></div></div>
-    <div class="field"><label>Wetter-Ort (Tablet-Hub)</label><div class="inp"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo">${I.send(22)}</button></div></div>
-    <div class="field"><label>Reihenfolge im Laden</label><div class="note">Lernt beim Einkaufen mit: Was du zuerst abhakst, steht beim nächsten Mal oben. Je Markt eigene Reihenfolge.</div>
-      <div class="chips"><button class="chip" id="sOrder">Reihenfolge für ${esc(S.store)} zurücksetzen</button></div></div>
-    ${!AND ? `<div class="field"><label>Auf dem iPhone installieren</label><div class="note">In Safari auf „Teilen“ tippen, dann „Zum Home-Bildschirm“. Danach startet Madhouse wie eine App, im Vollbild.</div></div>` : ''}
-    <p class="note">Madhouse Planner · Version ${esc(BUILD)}</p>
+    <div class="set-g"><div class="set-h">Konto</div><div class="set-card">
+      <div class="set-r"><div class="grow"><b>${esc(S.me ? S.me.name : 'Todoist')}</b><small>Mit Todoist verbunden${S.cfg.shared ? ' · Listen geteilt' : ' · Listen noch nicht geteilt'}</small></div></div>
+      <div class="set-r"><div class="grow"><b>Synchronisation</b><small>${S.lastSync ? 'Zuletzt ' + hm(new Date(S.lastSync)) + ' Uhr' : 'Noch nicht'}${S.queue.length ? ` · ${S.queue.length} Änderung(en) warten` : ''}</small></div><button class="chip" id="sSync">Jetzt</button></div>
+    </div></div>
+    <div class="set-g"><div class="set-h">Einkauf</div><div class="set-card">
+      <div class="set-r"><div class="grow"><b>Standard-Markt</b></div><div class="seg mini">${S.stores.map(x => `<button class="chip ${x === S.store ? 'on' : ''}" data-sstore="${x}">${x}</button>`).join('')}</div></div>
+      <div class="set-r"><div class="grow"><b>Reihenfolge im Laden</b><small>Lange auf einen Artikel oder eine Abteilung drücken und ziehen. Gilt je Markt.</small></div><button class="chip" id="sOrder">Zurücksetzen</button></div>
+    </div></div>
+    <div class="set-g"><div class="set-h">Darstellung</div><div class="set-card">
+      <div class="set-r"><div class="grow"><b>Design</b></div><div class="seg mini">${[['auto', 'Auto'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, n]) => `<button class="chip ${theme === k ? 'on' : ''}" data-theme="${k}">${n}</button>`).join('')}</div></div>
+    </div></div>
+    <div class="set-g"><div class="set-h">Tablet-Hub</div><div class="set-card">
+      <button class="set-r" id="sHub"><div class="grow"><b>Als Hub anzeigen</b><small>Großansicht für ein aufgestelltes Tablet, Bildschirm bleibt an</small></div><span class="sw ${S.hub ? 'on' : ''}"><i></i></span></button>
+      <button class="set-r" id="sCal"><div class="grow"><b>Familienkalender</b><small>${CALS.length ? esc(CALS.map(c => c.name).join(', ')) : 'Google-Kalender verbinden'}</small></div><span class="chev">›</span></button>
+      <div class="set-r"><div class="grow"><b>Wetter-Ort</b></div><div class="inp mini"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo" aria-label="Übernehmen">${I.send(18)}</button></div></div>
+    </div></div>
+    ${!AND ? `<div class="set-g"><div class="set-h">iPhone</div><div class="set-card"><div class="set-r"><div class="grow"><b>Als App installieren</b><small>In Safari auf „Teilen“ tippen, dann „Zum Home-Bildschirm“.</small></div></div></div></div>` : ''}
+    <div class="set-g"><div class="set-card"><button class="set-r" id="sOut"><div class="grow"><b style="color:#B3542F">Abmelden</b><small>Zum Bestätigen zweimal tippen</small></div></button></div></div>
+    <p class="note" style="text-align:center">Madhouse Planner · Version ${esc(BUILD)}</p>
     <div class="btnrow"><button class="pill pri" id="sClose">Fertig</button></div>`);
   $('#sClose').onclick = closeSheet;
-  $('#sSync').onclick = async () => { closeSheet(); await discover(false).catch(() => { }); sync(true); };
+  $('#sSync').onclick = async () => { closeSheet(); await discover(false).catch(() => { }); shTs = 0; sync(true); };
   $('#sOut').onclick = () => { if (!confirmOut()) return; localStorage.clear(); location.reload(); };
   $('#sHub').onclick = () => { S.hub = !S.hub; LS.set('hub', S.hub); closeSheet(); render(); };
+  $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); LS.set('order-manual-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
+  $$('[data-sstore]').forEach(b => b.onclick = () => { S.store = b.dataset.sstore; LS.set('store', S.store); openSettings(); render(); });
+  $$('[data-theme]').forEach(b => b.onclick = () => { S.theme = b.dataset.theme; LS.set('theme', S.theme); applyTheme(); openSettings(); });
   const wxSet = async () => {
     const n = $('#sWx').value.trim(); if (!n) return;
     try {
@@ -1396,11 +1409,8 @@ function openSettings() {
     } catch (e) { toast('Keine Verbindung'); }
   };
   $('#sWxGo').onclick = wxSet;
-  $('#sCal').onclick = openCals;
   $('#sWx').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wxSet(); } });
-  $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); LS.set('order-manual-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
-  $$('[data-sstore]').forEach(b => b.onclick = () => { S.store = b.dataset.sstore; LS.set('store', S.store); openSettings(); render(); });
-  $$('[data-theme]').forEach(b => b.onclick = () => { S.theme = b.dataset.theme; LS.set('theme', S.theme); applyTheme(); openSettings(); });
+  $('#sCal').onclick = openCals;
 }
 let outArmed = 0;
 function confirmOut() { if (Date.now() - outArmed < 4000) return true; outArmed = Date.now(); toast('Zum Abmelden noch einmal tippen'); return false; }
@@ -1413,11 +1423,16 @@ function showSetup(msg) {
   const el = $('#setup');
   el.classList.remove('hidden');
   el.innerHTML = `<div class="logo">${LOGO}<div><b>Madhouse Planner</b><span>Der Haushalt an einem Ort</span></div></div>
-    <div class="card"><h3>Mit Todoist verbinden</h3><div class="line" style="line-height:1.5">Einkauf, Aufgaben, Wäsche und Müll liegen in Todoist. So seht ihr beide denselben Stand, und Plaud und Alexa schreiben mit.</div>
-      <div class="field"><label for="tok">Todoist-API-Token</label><input id="tok" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Token einfügen" value="${esc(S.token)}"></div>
-      <div class="note">Zu finden in Todoist unter Einstellungen → Integrationen → Entwickler. Der Token bleibt nur auf diesem Gerät.</div>
-      ${msg ? `<p class="note" style="color:var(--brand)">${msg}</p>` : ''}
+    <div class="card"><h3>In drei Schritten startklar</h3>
+      <ol class="steps">
+        <li><b>Todoist öffnen</b><span>Dort liegen Einkauf und Aufgaben, damit ihr beide denselben Stand seht.</span><a class="pill" href="https://app.todoist.com/app/settings/integrations/developer" target="_blank" rel="noopener">Todoist-Einstellungen öffnen</a></li>
+        <li><b>API-Token kopieren</b><span>Unter „Integrationen → Entwickler“ auf „API-Token kopieren“ tippen.</span></li>
+        <li><b>Hier einfügen</b>
+          <div class="inp" style="margin-top:8px"><input id="tok" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Token einfügen" value="${esc(S.token)}"><button class="go" id="tokPaste">Einfügen</button></div></li>
+      </ol>
+      ${msg ? `<p class="note" style="color:#B3542F">${msg}</p>` : '<p class="note">Der Token bleibt nur auf diesem Gerät.</p>'}
       <div class="btnrow"><button class="pill pri" id="tokGo">Verbinden</button></div></div>`;
+  $('#tokPaste').onclick = async () => { try { const t = await navigator.clipboard.readText(); if (t) $('#tok').value = t.trim(); } catch (e) { $('#tok').focus(); toast('Lange ins Feld tippen und „Einfügen“ wählen'); } };
   $('#tokGo').onclick = async () => {
     const tok = $('#tok').value.trim();
     if (tok.length < 20) return showSetup('Der Token ist zu kurz. Bitte komplett kopieren.');
@@ -1443,6 +1458,7 @@ const LOGO = `<svg width="52" height="52" viewBox="0 0 52 52"><rect width="52" h
 
 // ---------- Eingaben ----------
 document.addEventListener('click', e => {
+  if (Date.now() < noClickUntil) { e.preventDefault(); e.stopPropagation(); return; }
   const t = e.target;
   const g = t.closest('[data-go]'); if (g) return go(g.dataset.go);
   const ck = t.closest('[data-ck]');
@@ -1450,7 +1466,7 @@ document.addEventListener('click', e => {
     const task = S.tasks.find(x => x.id === ck.dataset.ck); if (!task) return;
     if (S.shop && isE(task)) { const n = secNameE(task.section_id); if (!S.shopOrder.includes(n)) S.shopOrder.push(n); }
     const row = ck.closest('.it');
-    if (row) { row.classList.add('done'); setTimeout(() => closeTask(task), 220); } else closeTask(task);
+    if (row) { row.classList.add('leaving'); vib(12); setTimeout(() => closeTask(task), 400); } else closeTask(task);
     return;
   }
   const ro = t.closest('[data-reopen]'); if (ro) return reopenTask(ro.dataset.reopen);
@@ -1516,13 +1532,30 @@ function addFrom(sel, area) {
 // ---------- Ziehen und Ablegen (Einkaufsliste) ----------
 // Griff rechts am Artikel: Reihenfolge und Abteilung ändern (für beide sichtbar, über Todoist).
 // Griff an der Abteilung: Reihenfolge der Abteilungen je Markt (auf diesem Gerät).
-let drag = null;
+let drag = null, press = null, noClickUntil = 0;
+// Lange drücken (0,4 s) auf Artikel oder Abteilungsüberschrift startet das Verschieben
 document.addEventListener('pointerdown', e => {
-  const g = e.target.closest('#s-einkauf .grip');
-  if (!g || drag) return;
-  const el = g.closest('.it') || g.closest('.grp');
-  if (!el) return;
-  e.preventDefault();
+  if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const el = e.target.closest('#s-einkauf .list[data-sec] .it') || (e.target.closest('#s-einkauf .grp > .sec') && e.target.closest('.grp'));
+  if (!el || e.target.closest('.ck')) return;
+  const x0 = e.clientX, y0 = e.clientY;
+  press = { el, x0, y0, y: y0, pid: e.pointerId, t: setTimeout(() => { if (press && press.el === el) startDrag(el, press.y, press.pid); }, 400) };
+  el.classList.add('pressing');
+});
+function cancelPress() { if (press) { clearTimeout(press.t); press.el.classList.remove('pressing'); press = null; } }
+document.addEventListener('pointermove', e => {
+  if (!press || drag) return;
+  press.y = e.clientY;
+  if (Math.abs(e.clientX - press.x0) > 9 || Math.abs(e.clientY - press.y0) > 9) cancelPress();
+}, true);
+document.addEventListener('pointerup', () => { if (!drag) cancelPress(); }, true);
+document.addEventListener('pointercancel', () => { if (!drag) cancelPress(); }, true);
+document.addEventListener('contextmenu', e => { if (e.target.closest('#s-einkauf')) e.preventDefault(); });
+// Während des Ziehens nicht scrollen
+document.addEventListener('touchmove', e => { if (drag) { e.preventDefault(); const t = e.touches[0]; if (t) dragMoveTo(t.clientY); } }, { passive: false });
+function startDrag(el, y, pid) {
+  el.classList.remove('pressing');
+  press = null;
   const r = el.getBoundingClientRect();
   const ph = document.createElement('div');
   ph.className = 'ph ' + (el.classList.contains('it') ? 'ph-it' : 'ph-grp');
@@ -1531,17 +1564,15 @@ document.addEventListener('pointerdown', e => {
   Object.assign(el.style, { position: 'fixed', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', zIndex: 50, pointerEvents: 'none' });
   el.classList.add('dragging');
   document.body.appendChild(el);
-  drag = { el, ph, item: el.classList.contains('it'), off: e.clientY - r.top, y: e.clientY, pid: e.pointerId };
-  try { g.setPointerCapture(e.pointerId); } catch (x) { }
-  vib(15);
+  drag = { el, ph, item: el.classList.contains('it'), off: y - r.top, y, pid };
+  vib(25);
   requestAnimationFrame(dragTick);
-});
+}
+function dragMoveTo(y) { if (!drag) return; drag.y = y; drag.el.style.top = (y - drag.off) + 'px'; dragPlace(); }
 document.addEventListener('pointermove', e => {
   if (!drag || e.pointerId !== drag.pid) return;
   e.preventDefault();
-  drag.y = e.clientY;
-  drag.el.style.top = (e.clientY - drag.off) + 'px';
-  dragPlace();
+  dragMoveTo(e.clientY);
 }, { passive: false });
 function dragPlace() {
   const y = drag.y, ph = drag.ph;
@@ -1573,9 +1604,10 @@ function dragTick() {
   requestAnimationFrame(dragTick);
 }
 function dragEnd(e) {
-  if (!drag || (e && e.pointerId !== drag.pid)) return;
+  if (!drag || (e && e.pointerId !== drag.pid && e.type !== 'touchend')) return;
   const { el, ph, item } = drag;
   drag = null;
+  noClickUntil = Date.now() + 450;
   el.classList.remove('dragging');
   el.removeAttribute('style');
   ph.replaceWith(el);
@@ -1601,7 +1633,8 @@ function dragEnd(e) {
   render();
 }
 document.addEventListener('pointerup', dragEnd);
-document.addEventListener('pointercancel', dragEnd);
+document.addEventListener('touchend', e => { if (drag) dragEnd(e); });
+document.addEventListener('pointercancel', e => { if (drag && e.pointerType === 'touch') return; dragEnd(e); });
 
 $('#fab').onclick = () => openAdd('');
 $('#bSettings').onclick = openSettings;
@@ -1609,7 +1642,19 @@ $('#night').addEventListener('click', () => { S.nightOff = Date.now() + 30000; r
 
 // Spracheingabe über die Android-App
 let micTarget = null;
-function listen(target) { micTarget = target; try { AND.listen(); } catch (e) { toast('Spracheingabe nicht verfügbar'); } }
+function canListen() { return !!((AND && AND.listen) || window.SpeechRecognition || window.webkitSpeechRecognition); }
+function listen(target) {
+  micTarget = target;
+  if (AND && AND.listen) { try { AND.listen(); } catch (e) { toast('Spracheingabe nicht verfügbar'); } return; }
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!R) return toast('Spracheingabe nicht verfügbar');
+  try {
+    const r = new R(); r.lang = 'de-DE'; r.interimResults = false; r.maxAlternatives = 1;
+    r.onresult = e => window.onSpeech(e.results[0][0].transcript);
+    r.onerror = e => toast(e.error === 'not-allowed' ? 'Mikrofon nicht erlaubt' : 'Nicht verstanden');
+    r.start(); toast('Ich höre zu …');
+  } catch (e) { toast('Spracheingabe nicht verfügbar'); }
+}
 window.onSpeechFail = () => toast('Keine Spracherkennung gefunden. Bitte die Google-App installieren oder aktualisieren.');
 window.onSpeech = text => {
   if (!text) return;
