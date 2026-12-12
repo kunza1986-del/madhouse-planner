@@ -214,6 +214,7 @@ async function sync(full = true) {
       for (const o of S.queue) if (o.op === 'reorder') o.ids.forEach((id, i) => { const t = S.tasks.find(x => x.id === id); if (t) t.child_order = i + 1; });
       for (const o of S.queue) if (o.op === 'move') { const t = S.tasks.find(x => x.id === o.id); if (t) t.section_id = o.body.section_id; }
       S.lastSync = Date.now(); LS.set('lastSync', S.lastSync);
+      syncShared().catch(() => { });
     }
     S.syncState = S.queue.length ? 'wait' : 'ok';
   } catch (e) {
@@ -966,19 +967,45 @@ function calTile() {
   return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten 7 Tagen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : ''}</div>`;
 }
 
+// ---------- Gemeinsame Einstellungen (Kalender) über einen Kommentar am Projekt „Haushalt“ ----------
+const SH_MARK = 'Madhouse-Einstellungen (bitte nicht löschen)';
+let shTs = 0;
+async function syncShared(force) {
+  if (!S.cfg || !S.cfg.haushalt || (!force && Date.now() - shTs < 5 * 60000)) return;
+  shTs = Date.now();
+  const r = await api('GET', '/comments?project_id=' + S.cfg.haushalt + '&limit=100');
+  const list = (r && (r.results || r)) || [];
+  const c = list.filter(x => String(x.content || '').startsWith(SH_MARK)).pop();
+  let remote = null;
+  if (c) { try { remote = JSON.parse(String(c.content).split('\n').slice(1).join('\n').replace(/^```(json)?\s*|```\s*$/g, '')); } catch (e) { } }
+  const localTs = LS.get('cals-ts', 0);
+  if (remote && (remote.ts || 0) > localTs) {
+    CALS = remote.cals || []; LS.set('cals', CALS); LS.set('cals-ts', remote.ts || 0);
+    CALC.ts = 0; loadCal(true);
+    return;
+  }
+  if ((!remote && CALS.length) || (remote && localTs > (remote.ts || 0))) {
+    const ts = localTs || Date.now(); LS.set('cals-ts', ts);
+    const content = SH_MARK + '\n```json\n' + JSON.stringify({ v: 1, ts, cals: CALS }) + '\n```';
+    if (c) await api('POST', '/comments/' + c.id, { content });
+    else await api('POST', '/comments', { project_id: S.cfg.haushalt, content });
+  }
+}
+function calsChanged() { LS.set('cals', CALS); LS.set('cals-ts', Date.now()); CALC.ts = 0; loadCal(true); syncShared(true).catch(() => toast('Kalender nur auf diesem Gerät gespeichert')); }
+
 function openCals() {
   sheet(`<h2>Familienkalender</h2>
     <div id="calList">${CALS.map((c, i) => `<div class="card row-card"><span class="cal-dot" style="background:${c.color || CAL_COLORS[i % CAL_COLORS.length]}"></span><div class="grow"><h3>${esc(c.name)}</h3><div class="line">${esc(c.url.slice(0, 48))}…</div></div><button class="chip" data-calrm="${i}">Entfernen</button></div>`).join('') || '<p class="note">Noch kein Kalender verbunden.</p>'}</div>
     <div class="field"><label>Name</label><input id="calName" placeholder="z. B. Daniel, Familie" autocomplete="off"></div>
     <div class="field"><label>Geheime Adresse im iCal-Format</label><input id="calUrl" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
-    <p class="note">Google Kalender im Browser → Einstellungen → links den Kalender wählen → „Kalender integrieren“ → „Geheime Adresse im iCal-Format“ kopieren. Die Adresse bleibt nur auf diesem Gerät.</p>
+    <p class="note">Google Kalender im Browser → Einstellungen → links den Kalender wählen → „Kalender integrieren“ → „Geheime Adresse im iCal-Format“ kopieren. Die Kalender gelten automatisch auf allen Madhouse-Geräten (gespeichert als Kommentar am Todoist-Projekt „Haushalt“).</p>
     <div class="btnrow"><button class="pill" id="calClose">Fertig</button><button class="pill pri" id="calAdd">Hinzufügen</button></div>`);
   $('#calClose').onclick = closeSheet;
-  $$('[data-calrm]').forEach(b => b.onclick = () => { CALS.splice(+b.dataset.calrm, 1); LS.set('cals', CALS); CALC.ts = 0; openCals(); loadCal(true); });
+  $$('[data-calrm]').forEach(b => b.onclick = () => { CALS.splice(+b.dataset.calrm, 1); calsChanged(); openCals(); });
   $('#calAdd').onclick = () => {
     const url = $('#calUrl').value.trim(), name = $('#calName').value.trim() || 'Kalender ' + (CALS.length + 1);
     if (!/^(https|webcal):\/\/.+/.test(url)) return toast('Bitte die komplette Adresse einfügen');
-    CALS.push({ name, url, color: CAL_COLORS[CALS.length % CAL_COLORS.length] }); LS.set('cals', CALS); CALC.ts = 0; loadCal(true); openCals();
+    CALS.push({ name, url, color: CAL_COLORS[CALS.length % CAL_COLORS.length] }); calsChanged(); openCals();
   };
 }
 
