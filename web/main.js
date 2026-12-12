@@ -82,6 +82,7 @@ const S = {
   shop: false, shopOrder: [],
   showDone: false,
   syncState: 'ok', lastSync: LS.get('lastSync', 0),
+  person: LS.get('person', ''),
   nightOff: 0,
 };
 if (S.hub === null) S.hub = !!(AND && AND.isTablet && AND.isTablet()) || /[?&]hub\b/.test(location.search);
@@ -297,6 +298,32 @@ function shopOrderFor(store) {
 }
 const secNameE = id => Object.keys(S.cfg.secE).find(k => S.cfg.secE[k] === id) || 'Sonstiges';
 
+// ---------- Personen (Todoist-Labels) ----------
+const PEOPLE = [['papa', 'Papa', '#1D4F91'], ['mama', 'Mama', '#2B8A9A'], ['luis', 'Luis', '#B7832F'], ['malea', 'Malea', '#9C4F78']];
+const PKEYS = PEOPLE.map(p => p[0]);
+const personOf = t => (t.labels || []).find(l => PKEYS.includes(l)) || '';
+const pInfo = k => PEOPLE.find(p => p[0] === k);
+const pFilter = t => !S.person || personOf(t) === S.person;
+function personHTML(t) {
+  const k = personOf(t); if (!k) return '';
+  const p = pInfo(k);
+  return `<span class="pers" style="--pc:${p[2]}">${esc(p[1])}</span>`;
+}
+function personBar() {
+  return `<div class="pbar">${[['', 'Alle', '']].concat(PEOPLE).map(([k, n, c]) => `<button class="pchip ${S.person === k ? 'on' : ''}" data-person="${k}" style="--pc:${c || 'var(--brand)'}">${k ? `<i></i>` : ''}${esc(n)}</button>`).join('')}</div>`;
+}
+function setPerson(t, k) {
+  const labels = (t.labels || []).filter(l => !PKEYS.includes(l)).concat(k ? [k] : []);
+  updateTask(t, { labels }, { labels });
+}
+// „für Mama: …“, „Papa: …“ oder „… für Luis“
+const RE_PERS = new RegExp('(?:^\\s*(' + PKEYS.join('|') + ')\\s*[:,-]\\s*)|(?:\\s*\\bfür\\s+(' + PKEYS.join('|') + ')\\b\\s*:?)', 'i');
+function takePerson(text) {
+  const m = RE_PERS.exec(text);
+  if (!m) return { text, person: '' };
+  return { text: (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim(), person: (m[1] || m[2]).toLowerCase() };
+}
+
 // ---------- Hilfen ----------
 function vib(ms) { try { if (AND && AND.vibrate) AND.vibrate(ms); else if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { } }
 let snackTimer;
@@ -332,7 +359,7 @@ function itemHTML(t, opts = {}) {
   let name = t.content, qty = '';
   if (isE(t)) { const m = SORT.menge(t.content); name = m.name; const k = SORT.mengeKurz(m); if (k) qty = `<span class="qty" data-open="${esc(t.id)}">${esc(k)}</span>`; }
   return `<div class="it" data-id="${esc(t.id)}"><button class="ck" data-ck="${esc(t.id)}" aria-label="Abhaken"></button>
-    <div class="tx" data-open="${esc(t.id)}"><b>${esc(name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${qty}${srcHTML(t)}${opts.who === false ? '' : whoHTML(t)}${opts.grip ? `<span class="grip" aria-label="Verschieben">${GRIP}</span>` : ''}</div>`;
+    <div class="tx" data-open="${esc(t.id)}"><b>${esc(name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${qty}${srcHTML(t)}${isE(t) ? '' : personHTML(t)}${opts.grip ? `<span class="grip" aria-label="Verschieben">${GRIP}</span>` : ''}</div>`;
 }
 const nameOf = t => SORT.menge(t.content).name.toLowerCase();
 const orderKey = t => t.child_order != null ? +t.child_order : 1e6 + (parseInt(String(t.id).slice(3)) || 0) / 1e13;
@@ -381,17 +408,17 @@ function heuteDran() {
 
 // ---------- Screens ----------
 function renderHeute() {
-  const dran = heuteDran();
+  const dran = heuteDran().filter(pFilter);
   const einkauf = S.tasks.filter(isE);
   let h = klaerenCards() + muellCard() + waescheCards();
-  h += `<div class="sec">Heute dran</div>`;
+  h += personBar() + `<div class="sec">Heute dran</div>`;
   h += dran.length ? `<div class="list">${dran.map(x => itemHTML(x, { sub: (dueOf(x).time ? dueOf(x).time + ' Uhr' : '') + (dueOf(x).date < today() ? (dueOf(x).time ? ' · ' : '') + 'noch offen' : '') })).join('')}</div>`
     : `<div class="card empty"><b>Nichts fällig.</b>Das Madhouse ist heute ein Ruhehaus.</div>`;
-  const morgen = S.tasks.filter(isAufgabe).filter(x => { const d = dueOf(x); return d && d.date === addDays(today(), 1) && !dailyDone(x); });
+  const morgen = S.tasks.filter(isAufgabe).filter(pFilter).filter(x => { const d = dueOf(x); return d && d.date === addDays(today(), 1) && !dailyDone(x); });
   if (morgen.length) h += `<div class="sec">Morgen</div><div class="list">${morgen.map(x => itemHTML(x, { sub: dueOf(x).time ? dueOf(x).time + ' Uhr' : '' })).join('')}</div>`;
-  const offen = undated();
+  const offen = undated().filter(pFilter);
   if (offen.length) h += `<div class="sec">Ohne Datum</div><div class="list">${offen.map(x => itemHTML(x, { sub: '' })).join('')}</div>`;
-  const fertig = S.tasks.filter(x => isAufgabe(x) && dailyDone(x));
+  const fertig = S.tasks.filter(x => isAufgabe(x) && dailyDone(x)).filter(pFilter);
   if (fertig.length) h += `<div class="sec">Heute schon erledigt</div><div class="list">${fertig.map(x => `<div class="it done"><span class="okc">${I.check(16)}</span><div class="tx"><b>${esc(x.content)}</b><small>täglich · morgen wieder</small></div></div>`).join('')}</div>`;
   h += `<button class="card" style="display:block;width:100%;text-align:left" data-go="einkauf"><h3><span style="color:var(--einkauf)">${I.einkauf(20)}</span>Einkauf · ${einkauf.length} ${einkauf.length === 1 ? 'Artikel' : 'Artikel'}</h3>
     <div class="line">${einkauf.length ? esc(joinDe(einkauf.slice(0, 3).map(x => x.content)) + (einkauf.length > 3 ? ` und ${einkauf.length - 3} weitere` : '')) : 'Liste ist leer'}</div></button>`;
@@ -435,12 +462,13 @@ const PROGS = LS.get('progs', [
 function renderHaushalt() {
   const tabs = [['aufgaben', 'Aufgaben'], ['putzplan', 'Putzplan'], ['waesche', 'Wäsche'], ['muell', 'Müll']];
   let h = `<div class="tabs">${tabs.map(([k, n]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  if (S.tab === 'aufgaben' || S.tab === 'putzplan') h += personBar();
   if (S.tab === 'aufgaben') {
-    const list = S.tasks.filter(isAufgabe).filter(t => !isPutz(t)).sort((a, b) => (dueOf(a) ? dueOf(a).ts : 9e15) - (dueOf(b) ? dueOf(b).ts : 9e15));
-    h += `<div class="inp" style="margin-bottom:12px"><input id="hAdd" placeholder="Neue Aufgabe" enterkeyhint="done" autocomplete="off"><button class="go" id="hAddGo">${I.plus(22)}</button></div>`;
+    const list = S.tasks.filter(isAufgabe).filter(pFilter).filter(t => !isPutz(t)).sort((a, b) => (dueOf(a) ? dueOf(a).ts : 9e15) - (dueOf(b) ? dueOf(b).ts : 9e15));
+    h += `<div class="inp" style="margin-bottom:12px"><input id="hAdd" placeholder="${S.person ? 'Neue Aufgabe für ' + esc(pInfo(S.person)[1]) : 'Neue Aufgabe'}" enterkeyhint="done" autocomplete="off"><button class="go" id="hAddGo">${I.plus(22)}</button></div>`;
     h += list.length ? `<div class="list">${list.map(t => itemHTML(t)).join('')}</div>` : `<div class="card empty"><b>Keine offenen Aufgaben.</b>Zeit für einen Kaffee.</div>`;
   } else if (S.tab === 'putzplan') {
-    const list = S.tasks.filter(isPutz).sort((a, b) => (dueOf(a) ? dueOf(a).ts : 9e15) - (dueOf(b) ? dueOf(b).ts : 9e15));
+    const list = S.tasks.filter(isPutz).filter(pFilter).sort((a, b) => (dueOf(a) ? dueOf(a).ts : 9e15) - (dueOf(b) ? dueOf(b).ts : 9e15));
     h += `<div class="inp" style="margin-bottom:12px"><input id="pAdd" placeholder="z. B. Bad putzen jeden Samstag" enterkeyhint="done" autocomplete="off"><button class="go" id="pAddGo">${I.plus(22)}</button></div>`;
     h += list.length ? `<div class="list">${list.map(t => itemHTML(t, { sub: (t.due && t.due.string ? t.due.string + ' · ' : '') + 'nächstes Mal ' + (dueOf(t) ? relDay(dueOf(t).date) : '') })).join('')}</div>`
       : `<div class="card empty"><b>Noch kein Putzplan.</b>Trag wiederkehrende Arbeiten mit „jeden …“ ein.</div>`;
@@ -517,7 +545,7 @@ function wxNow() {
   const d = WX.d, c = d.current, idx = d.hourly.time.indexOf(c.time.slice(0, 13) + ':00');
   const start = Math.max(0, idx < 0 ? d.hourly.time.findIndex(t => t >= c.time) : idx);
   const hours = [];
-  for (let i = start + 1; i < d.hourly.time.length && hours.length < 5; i += 2) hours.push({ t: d.hourly.time[i].slice(11, 16), temp: d.hourly.temperature_2m[i], code: d.hourly.weather_code[i], day: d.hourly.is_day[i], p: d.hourly.precipitation_probability[i] });
+  for (let i = start + 1; i < d.hourly.time.length && hours.length < 4; i += 2) hours.push({ t: d.hourly.time[i].slice(11, 16), temp: d.hourly.temperature_2m[i], code: d.hourly.weather_code[i], day: d.hourly.is_day[i], p: d.hourly.precipitation_probability[i] });
   const di = Math.max(0, d.daily.time.indexOf(today()));
   return { temp: c.temperature_2m, feel: c.apparent_temperature, code: c.weather_code, day: !!c.is_day, wind: c.wind_speed_10m, hum: c.relative_humidity_2m, max: d.daily.temperature_2m_max[di], min: d.daily.temperature_2m_min[di], rain: d.daily.precipitation_probability_max[di], hours, tomorrow: d.daily.time[di + 1] ? { code: d.daily.weather_code[di + 1], max: d.daily.temperature_2m_max[di + 1], min: d.daily.temperature_2m_min[di + 1] } : null, stale: Date.now() - WX.ts > 3 * 3600000 };
 }
@@ -529,9 +557,121 @@ function weatherTile() {
   return `<div class="tile wx wx-${w.day ? k : 'night'}">
     <div class="wx-top"><div class="wx-ic">${wxIcon(w.code, w.day, 96)}</div>
       <div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${esc(WXT[w.code] || '')}</div></div>
-      <div class="wx-side"><div class="wx-loc">${esc(wxLoc().name)}${w.stale ? ' · nicht aktuell' : ''}</div><div><b>${deg(w.max)}</b> / ${deg(w.min)}</div><div>Gefühlt ${deg(w.feel)}</div><div>Regen ${w.rain != null ? w.rain : 0} % · Wind ${Math.round(w.wind)}</div></div></div>
+      <div class="wx-side"><div class="wx-loc">${esc(wxLoc().name)}${w.stale ? ' · nicht aktuell' : ''}</div><div><b>${deg(w.max)}</b> / ${deg(w.min)}</div><div>Gefühlt ${deg(w.feel)}</div><div>Regen ${w.rain != null ? w.rain : 0} %</div></div></div>
     <div class="wx-hours">${w.hours.map(h => `<div><span>${h.t}</span>${wxIcon(h.code, h.day, 34)}<b>${deg(h.temp)}</b><i>${h.p >= 30 ? h.p + ' %' : ''}</i></div>`).join('')}
       ${w.tomorrow ? `<div class="wx-tm"><span>Morgen</span>${wxIcon(w.tomorrow.code, 1, 34)}<b>${deg(w.tomorrow.max)}</b><i>bis ${deg(w.tomorrow.min)}</i></div>` : ''}</div></div>`;
+}
+
+// ---------- SCA-Flotte live (adsb.lol, ungefiltert) ----------
+const FLEET = ['D-CAFE', 'D-CNNN', 'D-CWAG', 'D-CSCB', 'D-CSGD', 'D-CHDJ'];
+const APS = { EDRY: [49.3069, 8.4514], EDDK: [50.8659, 7.1427], EDDG: [52.1346, 7.6848], EDDH: [53.6304, 9.9882], EDDM: [48.3538, 11.7861], EDDF: [50.0333, 8.5706], EDDL: [51.2895, 6.7668], EDDS: [48.6899, 9.2220], EDDB: [52.3667, 13.5033], EDDP: [51.4239, 12.2364], EDDN: [49.4987, 11.0669], EDFH: [49.9487, 7.2639], EDSB: [48.7794, 8.0805], EDDV: [52.4611, 9.6850], EDDW: [53.0475, 8.7867], EDNY: [47.6713, 9.5115], EDJA: [47.9888, 10.2395], EDFE: [49.9607, 8.6436], EDFM: [49.4727, 8.5143], EDTY: [49.1181, 9.7839], EDMA: [48.4252, 10.9317], EDXW: [54.9132, 8.3405], EDHL: [53.8054, 10.7192], ETNL: [53.9182, 12.2783],
+  LOWW: [48.1103, 16.5697], LOWS: [47.7933, 13.0043], LOWI: [47.2602, 11.3439], LOWG: [46.9911, 15.4396], LOWL: [48.2332, 14.1875], LFPB: [48.9694, 2.4414], LFPG: [49.0097, 2.5479], LFMN: [43.6584, 7.2159], LFML: [43.4393, 5.2214], LFMD: [43.5420, 6.9535], LFTZ: [43.2050, 6.4820], LFLB: [45.6380, 5.8802], LFLL: [45.7256, 5.0811], LFBD: [44.8283, -0.7156], LFSB: [47.5896, 7.5299], LFKJ: [41.9236, 8.8029], LFLS: [45.3629, 5.3294], LFPO: [48.7233, 2.3794], LFST: [48.5383, 7.6282],
+  LEPA: [39.5517, 2.7388], LEIB: [38.8729, 1.3731], LEBL: [41.2971, 2.0785], LEMD: [40.4719, -3.5626], LEMG: [36.6749, -4.4991], LEGE: [41.9010, 2.7605], LEAL: [38.2822, -0.5582], LEMH: [39.8626, 4.2186], LPPT: [38.7742, -9.1342], LPFR: [37.0144, -7.9659], LPPR: [41.2481, -8.6814],
+  EGKB: [51.3308, 0.0325], EGGW: [51.8747, -0.3683], EGLF: [51.2758, -0.7763], EGLC: [51.5053, 0.0553], EGLL: [51.4700, -0.4543], EGSS: [51.8850, 0.2350], EGPH: [55.9500, -3.3725], EGCC: [53.3537, -2.2750], EGJJ: [49.2079, -2.1955],
+  LSGG: [46.2381, 6.1090], LSZH: [47.4647, 8.5492], LSZA: [46.0040, 8.9106], LSGS: [46.2196, 7.3268], LSZS: [46.5341, 9.8841], LIML: [45.4451, 9.2767], LIMC: [45.6306, 8.7281], LIRA: [41.7994, 12.5949], LIRF: [41.8003, 12.2389], LIPZ: [45.5053, 12.3519], LIRQ: [43.8100, 11.2051], LIEO: [40.8987, 9.5176], LICJ: [38.1824, 13.0910], LIMJ: [44.4133, 8.8375], LIPE: [44.5354, 11.2887], LIRN: [40.8860, 14.2908],
+  EHAM: [52.3105, 4.7683], EHRD: [51.9569, 4.4372], EBBR: [50.9010, 4.4844], EBAW: [51.1894, 4.4603], ELLX: [49.6233, 6.2044], LKPR: [50.1008, 14.2600], EPWA: [52.1657, 20.9671], LHBP: [47.4298, 19.2611], LZIB: [48.1702, 17.2127], LJLJ: [46.2237, 14.4576], LDZA: [45.7429, 16.0688], LDSP: [43.5389, 16.2980], LDDU: [42.5614, 18.2682], LGAV: [37.9364, 23.9445], LGMK: [37.4351, 25.3481], LGIR: [35.3397, 25.1803], LGKR: [39.6019, 19.9117], LTFM: [41.2753, 28.7519], LTBA: [40.9769, 28.8146], LTAI: [36.8987, 30.8005], LTFE: [37.2506, 27.6643], LMML: [35.8575, 14.4775], LCLK: [34.8751, 33.6249],
+  ENGM: [60.1939, 11.1004], EKCH: [55.6180, 12.6560], ESSA: [59.6519, 17.9186], EFHK: [60.3172, 24.9633], EIDW: [53.4213, -6.2701], LROP: [44.5711, 26.0850], LBSF: [42.6952, 23.4062], LYBE: [44.8184, 20.3091], GMMX: [31.6069, -8.0363], DTTA: [36.8510, 10.2272] };
+let FL = LS.get('fleet', {}), flBusy = false, flTs = 0, flErr = '';
+const httpCbs = {};
+window.__httpCb = (id, st, text) => { const f = httpCbs[id]; delete httpCbs[id]; if (f) f(st, text); };
+function getJSON(url) {
+  if (AND && AND.httpGet) return new Promise((res, rej) => {
+    const id = 'h' + Date.now() + Math.random().toString(16).slice(2);
+    httpCbs[id] = (st, text) => { if (st >= 200 && st < 300) { try { res(JSON.parse(text)); } catch (e) { rej(e); } } else rej(new Error('HTTP ' + st)); };
+    AND.httpGet(id, url);
+    setTimeout(() => { if (httpCbs[id]) { delete httpCbs[id]; rej(new Error('timeout')); } }, 20000);
+  });
+  return fetch(url).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+}
+function km(a, b, c, d) { const R = 6371, x = (d - b) * Math.PI / 180 * Math.cos((a + c) * Math.PI / 360), y = (c - a) * Math.PI / 180; return R * Math.sqrt(x * x + y * y); }
+function nearAp(lat, lon) { let best = null, bd = 1e9; for (const k in APS) { const d = km(lat, lon, APS[k][0], APS[k][1]); if (d < bd) { bd = d; best = k; } } return { ap: best, d: bd }; }
+async function loadFleet(force) {
+  if (flBusy || (!force && Date.now() - flTs < 50000)) return;
+  flBusy = true; flTs = Date.now();
+  try {
+    const j = await getJSON('https://api.adsb.lol/v2/type/C56X');
+    const now_ = Date.now();
+    const want = new Set(FLEET.map(r => r.replace('-', '')));
+    for (const a of (j.ac || [])) {
+      const reg = String(a.r || '').toUpperCase().replace('-', '');
+      if (!want.has(reg) || a.lat == null) continue;
+      const R = FLEET.find(x => x.replace('-', '') === reg);
+      const alt = a.alt_baro === 'ground' ? 0 : (+a.alt_baro || +a.alt_geom || 0);
+      const ts = now_ - 1000 * (+a.seen_pos || +a.seen || 0);
+      const old = FL[R];
+      const na = nearAp(a.lat, a.lon);
+      const ground = a.alt_baro === 'ground' || (alt < 1500 && (+a.gs || 0) < 60);
+      FL[R] = { lat: a.lat, lon: a.lon, alt, gs: +a.gs || 0, trk: +a.track || +a.true_heading || 0, cs: String(a.flight || '').trim(), ts, ground, ap: na.d < 15 ? na.ap : '', from: old && old.ground ? old.ap : (old && old.from) || '', since: ground ? (old && old.ground && old.ap === (na.d < 15 ? na.ap : '') ? old.since : ts) : (old && !old.ground ? old.since : ts) };
+    }
+    LS.set('fleet', FL); flErr = '';
+  } catch (e) { flErr = 'Flugdaten nicht erreichbar'; }
+  flBusy = false;
+  if (S.hub) renderHub();
+}
+// Zustand je Jet: live in der Luft, am Boden (zuletzt gesehen), unbekannt
+function fleetState(reg) {
+  const f = FL[reg];
+  if (!f) return { k: 'none', txt: 'Noch keine Position' };
+  const age = Date.now() - f.ts;
+  const live = age < 4 * 60000;
+  if (live && !f.ground) return { k: 'air', f, txt: `FL${pad(Math.round(f.alt / 100)).padStart(3, '0')} · ${Math.round(f.gs)} kt`, sub: f.cs && f.cs !== reg.replace('-', '') ? f.cs : '' };
+  // nicht mehr gesehen: wenn tief bei einem Flughafen, dort gelandet
+  const na = nearAp(f.lat, f.lon);
+  if (f.ground || (f.alt < 6000 && na.d < 40)) return { k: 'gnd', f, ap: f.ap || (na.d < 40 ? na.ap : ''), txt: (f.ap || (na.d < 40 ? na.ap : '')) || 'am Boden', since: f.ground ? f.since : f.ts };
+  return { k: 'lost', f, txt: 'Signal weg ' + hm(new Date(f.ts)), ap: na.d < 150 ? na.ap : '' };
+}
+// Karte: Web-Mercator wie in KARTE (0,1°)
+const MY = lat => -10 * (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+function fleetMap(w, h) {
+  const pts = FLEET.map(r => FL[r]).filter(Boolean).map(f => [f.lon * 10, MY(f.lat)]);
+  pts.push([APS.EDRY[1] * 10, MY(APS.EDRY[0])]);
+  let x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0])), y0 = Math.min(...pts.map(p => p[1])), y1 = Math.max(...pts.map(p => p[1]));
+  // Mindestausschnitt etwa 900 km, Rand 18 %
+  const minW = 110;
+  let cw = Math.max(x1 - x0, minW), ch = Math.max(y1 - y0, minW * h / w);
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  if (cw / ch < w / h) cw = ch * w / h; else ch = cw * h / w;
+  cw *= 1.36; ch *= 1.36;
+  const vb = [cx - cw / 2, cy - ch / 2, cw, ch];
+  const sc = cw / w; // Karteneinheiten pro Pixel
+  const plane = (x, y, rot, live) => `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${rot}) scale(${(sc * 1.15).toFixed(3)})"><path d="M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z" fill="${live ? '#FFFFFF' : '#9FB4D3'}" stroke="#0B1B33" stroke-width="1.2"/></g>`;
+  let marks = '', labels = '';
+  // Flughäfen mit Jets am Boden zusammenfassen
+  const ground = {};
+  for (const r of FLEET) {
+    const st = fleetState(r); if (!st.f) continue;
+    const x = st.f.lon * 10, y = MY(st.f.lat);
+    if (st.k === 'air') {
+      marks += plane(x, y, Math.round(st.f.trk), true);
+      labels += `<text x="${(x + 14 * sc).toFixed(1)}" y="${(y - 6 * sc).toFixed(1)}" font-size="${(13 * sc).toFixed(2)}" class="fl-lab">${r.slice(2)}</text><text x="${(x + 14 * sc).toFixed(1)}" y="${(y + 9 * sc).toFixed(1)}" font-size="${(11 * sc).toFixed(2)}" class="fl-sub">FL${String(Math.round(st.f.alt / 100)).padStart(3, '0')}</text>`;
+    } else {
+      const k = st.ap || r;
+      const ap = st.ap && APS[st.ap];
+      (ground[k] = ground[k] || { x: ap ? ap[1] * 10 : x, y: ap ? MY(ap[0]) : y, regs: [], ap: st.ap }).regs.push(r.slice(2));
+    }
+  }
+  for (const k in ground) {
+    const g = ground[k];
+    marks += `<circle cx="${g.x.toFixed(1)}" cy="${g.y.toFixed(1)}" r="${(7 * sc).toFixed(2)}" class="fl-gnd"/><text x="${g.x.toFixed(1)}" y="${(g.y + 3.6 * sc).toFixed(1)}" font-size="${(9 * sc).toFixed(2)}" text-anchor="middle" class="fl-n">${g.regs.length}</text>`;
+    labels += `<text x="${(g.x + 11 * sc).toFixed(1)}" y="${(g.y - 2 * sc).toFixed(1)}" font-size="${(12.5 * sc).toFixed(2)}" class="fl-lab">${esc(g.ap || '')}</text><text x="${(g.x + 11 * sc).toFixed(1)}" y="${(g.y + 11 * sc).toFixed(1)}" font-size="${(10.5 * sc).toFixed(2)}" class="fl-sub">${esc(g.regs.join(' · '))}</text>`;
+  }
+  const ed = [APS.EDRY[1] * 10, MY(APS.EDRY[0])];
+  const home = `<rect x="${(ed[0] - 4 * sc).toFixed(1)}" y="${(ed[1] - 4 * sc).toFixed(1)}" width="${(8 * sc).toFixed(2)}" height="${(8 * sc).toFixed(2)}" transform="rotate(45 ${ed[0].toFixed(1)} ${ed[1].toFixed(1)})" class="fl-home"/>`;
+  return `<svg class="fl-map" viewBox="${vb.map(v => v.toFixed(1)).join(' ')}" preserveAspectRatio="xMidYMid slice"><rect x="${vb[0]}" y="${vb[1]}" width="${vb[2]}" height="${vb[3]}" class="fl-sea"/>
+    <path d="${KARTE.land}" class="fl-land"/><path d="${KARTE.grenzen}" class="fl-bord" vector-effect="non-scaling-stroke"/>${home}${marks}${labels}</svg>`;
+}
+function fleetTile() {
+  loadFleet();
+  const rows = FLEET.map(r => {
+    const st = fleetState(r);
+    const ic = st.k === 'air' ? '<i class="dot air"></i>' : st.k === 'gnd' ? '<i class="dot gnd"></i>' : '<i class="dot"></i>';
+    const det = st.k === 'air' ? `${st.txt}${st.sub ? ' · ' + esc(st.sub) : ''}` : st.k === 'gnd' ? `${st.ap ? st.ap + ' · ' : ''}seit ${relDay(ymd(new Date(st.since))) === 'heute' ? hm(new Date(st.since)) : dayShort(ymd(new Date(st.since)))}` : st.k === 'lost' ? `${st.ap ? 'bei ' + st.ap + ' · ' : ''}${st.txt}` : st.txt;
+    return `<div class="fl-r">${ic}<b>${r}</b><span class="fl-st ${st.k}">${st.k === 'air' ? 'In der Luft' : st.k === 'gnd' ? esc(st.txt) : st.k === 'lost' ? 'Unterwegs?' : '–'}</span><small>${det}</small></div>`;
+  }).join('');
+  const nAir = FLEET.filter(r => fleetState(r).k === 'air').length;
+  return `<div class="tile fleet"><div class="fl-head"><div class="t-h">SCA-Flotte live</div><div class="fl-cnt">${nAir ? `${nAir} in der Luft` : 'alle am Boden'}</div></div>
+    <div class="fl-mapbox">${fleetMap(560, 360)}</div><div class="fl-list">${rows}</div>
+    <div class="fl-foot">${flErr ? esc(flErr) + ' · ' : ''}Daten: adsb.lol (ODbL) · Karte: Natural Earth</div></div>`;
 }
 
 // ---------- Heute erledigt (für Hub und Fortschritt) ----------
@@ -577,8 +717,22 @@ function renderHub() {
   const done = doneToday();
   const total = dran.length + offen.length + done.length;
   const pct = total ? done.length / total : 1;
-  const row = x => itemHTML(x, { sub: dueOf(x) ? (dueOf(x).date < t0 ? 'seit ' + relDay(dueOf(x).date) : (dueOf(x).time ? dueOf(x).time + ' Uhr' : (isDaily(x) ? 'täglich' : ''))) : '' });
-  const dRow = x => `<div class="it done"><span class="okc">${I.check(18)}</span><div class="tx"><b>${esc(x.content)}</b></div></div>`;
+  const sub = x => dueOf(x) ? (dueOf(x).date < t0 ? 'seit ' + relDay(dueOf(x).date) : (dueOf(x).time ? dueOf(x).time + ' Uhr' : (isDaily(x) ? 'täglich' : ''))) : 'ohne Datum';
+  const dRow = x => `<div class="it done"><span class="okc">${I.check(16)}</span><div class="tx"><b>${esc(x.content)}</b></div></div>`;
+  // Heute nach Personen
+  const groups = PEOPLE.map(([k, n, c]) => ({ k, n, c })).concat([{ k: '', n: 'Familie', c: 'var(--muted)' }]);
+  let tl = klaerenCards();
+  for (const g of groups) {
+    const of = dran.concat(offen).filter(x => personOf(x) === g.k);
+    const dn = done.filter(x => personOf(x) === g.k);
+    if (!of.length && !dn.length) continue;
+    tl += `<div class="pg" style="--pc:${g.c}"><div class="pg-h"><i></i>${esc(g.n)}<span>${dn.length}/${of.length + dn.length}</span></div>
+      <div class="list">${of.map(x => itemHTML(x, { sub: sub(x) })).join('')}${dn.map(dRow).join('')}</div></div>`;
+  }
+  if (!total && !S.tasks.some(isKlaeren)) tl += `<div class="t-free"><b>Nichts geplant.</b>Neue Aufgabe über „Neu“ oder das Mikrofon.</div>`;
+  const soonT = S.tasks.filter(x => isH(x) && !isMuell(x) && !isWaesche(x) && !dailyDone(x) && dueOf(x) && dueOf(x).date > t0 && dueOf(x).date <= addDays(t0, 3))
+    .sort((a, b) => dueOf(a).ts - dueOf(b).ts).slice(0, 4);
+  if (soonT.length) tl += `<div class="t-sec">Demnächst</div><div class="nx">${soonT.map(x => `<div class="nx-r" data-open="${esc(x.id)}"><span class="nx-d ${isTermin(x) ? 'term' : ''}">${esc(relDay(dueOf(x).date) === 'morgen' ? 'Morgen' : dayShort(dueOf(x).date).split(',')[0])}${dueOf(x).time ? ' ' + dueOf(x).time : ''}</span><b>${esc(x.content)}</b>${personHTML(x)}</div>`).join('')}</div>`;
   // Müll
   const p = nextPickup();
   let muell = '';
@@ -586,48 +740,21 @@ function renderHub() {
     const names = joinDe(p.bins.map(b => b[1]));
     const soon = p.day <= addDays(t0, 1);
     const days = Math.round((new Date(p.day + 'T12:00') - new Date(t0 + 'T12:00')) / 86400000);
-    muell = `<div class="tile muell ${soon ? 'alert' : ''}"><div class="t-h">Müll</div>
-      <div class="bins-big">${p.bins.map(bigBin).join('')}</div>
-      <div class="m-when">${soon ? (p.day === t0 ? 'Heute Abfuhr' : 'Heute Abend raus') : days === 2 ? 'Übermorgen' : 'in ' + days + ' Tagen'}</div>
-      <div class="m-what">${esc(names)}${soon ? '' : ' · ' + esc(dayShort(p.day))}</div>
-      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Ist draußen</button>` : ''}</div>`;
-  } else muell = `<div class="tile muell"><div class="t-h">Müll</div><div class="m-what" style="margin-top:auto">Keine Termine eingetragen</div></div>`;
-  // Wäsche
-  const w = S.tasks.filter(isWaesche).map(t => ({ t, d: dueOf(t) })).filter(x => x.d).sort((a, b) => a.d.ts - b.d.ts)[0];
-  let wsh;
-  if (w && w.d.ts > d.getTime()) {
-    const m = /start:(\S+)/.exec(w.t.description || ''), st = m ? Date.parse(m[1]) : w.d.ts - 3600000;
-    const pc = Math.max(.03, Math.min(1, (d.getTime() - st) / (w.d.ts - st)));
-    const min = Math.round((w.d.ts - d.getTime()) / 60000);
-    const prog = (w.t.description || '').split(' · start:')[0].split('\n')[0].trim() || 'Wäsche';
-    wsh = `<div class="tile wsh" data-open="${esc(w.t.id)}"><div class="t-h">Wäsche</div>
-      <div class="w-ring">${ring(pc, 132, 'var(--waesche)')}<div><b>${min >= 60 ? Math.floor(min / 60) + ':' + pad(min % 60) : min}</b><span>${min >= 60 ? 'Std.' : 'Min.'}</span></div></div>
-      <div class="m-what">${esc(prog)} · fertig ${w.d.time}</div></div>`;
-  } else if (w) {
-    wsh = `<div class="tile wsh alert"><div class="t-h">Wäsche</div><div class="w-done">${I.waesche(64)}</div><div class="m-when">Fertig!</div>
-      <div class="m-what">${esc(w.t.content)}</div><button class="pill pri big" data-ck="${esc(w.t.id)}">Erledigt</button></div>`;
-  } else {
-    wsh = `<div class="tile wsh"><div class="t-h">Wäsche</div><div class="m-what" style="margin:4px 0 10px">Maschine starten</div>
-      <div class="w-progs">${PROGS.slice(0, 4).map((x, i) => `<button class="prog" data-prog="${i}"><b>${esc(x.n)}</b><span>${Math.floor(x.m / 60)}:${pad(x.m % 60)} h</span></button>`).join('')}</div></div>`;
-  }
-  // Demnächst
-  const soonT = S.tasks.filter(x => isH(x) && !isMuell(x) && !isWaesche(x) && !dailyDone(x) && dueOf(x) && dueOf(x).date > t0 && dueOf(x).date <= addDays(t0, 3))
-    .sort((a, b) => dueOf(a).ts - dueOf(b).ts).slice(0, 5);
-  const next = `<div class="tile next"><div class="t-h">Demnächst</div>${soonT.length ? `<div class="nx">${soonT.map(x => `<div class="nx-r" data-open="${esc(x.id)}"><span class="nx-d ${isTermin(x) ? 'term' : ''}">${esc(relDay(dueOf(x).date) === 'morgen' ? 'Morgen' : dayShort(dueOf(x).date).split(',')[0])}${dueOf(x).time ? ' ' + dueOf(x).time : ''}</span><b>${esc(x.content)}</b></div>`).join('')}</div>` : `<div class="m-what" style="margin-top:auto">Die nächsten Tage sind frei.</div>`}</div>`;
+    muell = `<div class="tile muell ${soon ? 'alert' : ''}"><div class="t-h">Müllabfuhr</div><div class="m-row"><div class="bins-big">${p.bins.map(bigBin).join('')}</div>
+      <div class="m-txt"><div class="m-when">${soon ? (p.day === t0 ? 'Heute' : 'Heute Abend raus') : days === 2 ? 'Übermorgen' : 'In ' + days + ' Tagen'}</div><div class="m-what">${esc(names)}${soon ? '' : ' · ' + esc(dayShort(p.day))}</div></div></div>
+      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Tonnen sind draußen</button>` : ''}</div>`;
+  } else muell = `<div class="tile muell"><div class="t-h">Müllabfuhr</div><div class="m-what" style="margin-top:auto">Keine Termine eingetragen</div></div>`;
 
   $('#hub').innerHTML = `
-  <div class="tile clockt"><div class="c-g">${esc(greet())}</div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div>
-    <button class="ibtn gear" id="hubGear" aria-label="Einstellungen">${I.gear(24)}</button></div>
-  ${weatherTile()}
-  <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : 'Nichts geplant'}</div></div>
-      <div class="t-ring">${ring(pct, 76, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
-    <div class="t-list">${klaerenCards()}
-      ${dran.length ? `<div class="list">${dran.map(row).join('')}</div>` : ''}
-      ${offen.length ? `<div class="t-sec">Ohne Datum</div><div class="list">${offen.map(x => itemHTML(x, { sub: '' })).join('')}</div>` : ''}
-      ${!dran.length && !offen.length ? `<div class="t-free"><b>${done.length ? 'Alles geschafft.' : 'Nichts fällig.'}</b>${done.length ? 'Feierabend fürs Madhouse.' : 'Neue Aufgabe? Tippe unten auf „Neu“.'}</div>` : ''}
-      ${done.length ? `<div class="t-sec">Erledigt</div><div class="list dn">${done.map(dRow).join('')}</div>` : ''}</div>
+  <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : esc(dayLong(t0))}</div></div>
+      <div class="t-ring">${ring(pct, 70, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
+    <div class="t-list">${tl}</div>
     <div class="t-add">${AND && AND.listen ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button></div></div>
-  ${muell}${wsh}${next}`;
+  <div class="tile clockt"><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div><div class="c-g">${esc(greet())}</div>
+    <button class="ibtn gear" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div>
+  ${weatherTile()}
+  ${muell}
+  ${fleetTile()}`;
   renderNight();
 }
 function isNight() { const h = now().getHours(); return h >= 21 || h < 6; }
@@ -742,6 +869,12 @@ function endShop() {
 const RE_REC = /\b(jeden|jede|jedes|alle\s+\d+\s+\w+|täglich|wöchentlich|monatlich|werktags)\b.*$/i;
 const RE_DATE = /\b(?:bis\s+)?(?:am\s+)?(heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|nächste\w*\s+woche|\d{1,2}\.\d{1,2}\.?(?:\d{2,4})?)(?:\s+(?:um\s+)?\d{1,2}(?:[:.]\d{2})?\s*(?:uhr)?)?\b|\bum\s+\d{1,2}(?:[:.]\d{2})?\s*(?:uhr)?\b/i;
 function parseInput(text) {
+  const tp = takePerson(text.trim());
+  const r = parseInput2(tp.text);
+  r.person = tp.person;
+  return r;
+}
+function parseInput2(text) {
   const raw = text.trim();
   let area = null, rest = raw, due = null;
   const pre = /^(einkauf|einkaufsliste|vorrat|aufgabe|termin|putzplan|wäsche)\s*[:,-]?\s+/i.exec(raw);
@@ -769,7 +902,7 @@ function saveParsed(p) {
   if (!p.text) return;
   const title = p.text.charAt(0).toUpperCase() + p.text.slice(1);
   if (p.area === 'einkauf') { addEinkauf(p.text); return; }
-  const body = { content: title, project_id: S.cfg.haushalt, section_id: p.area === 'putzplan' ? sec('Putzplan') : sec('Aufgaben'), labels: p.area === 'termin' ? ['termin'] : [] };
+  const body = { content: title, project_id: S.cfg.haushalt, section_id: p.area === 'putzplan' ? sec('Putzplan') : sec('Aufgaben'), labels: (p.area === 'termin' ? ['termin'] : []).concat(p.person ? [p.person] : []) };
   if (p.due) { body.due_string = p.due; body.due_lang = 'de'; }
   addTask(body);
   snack(`${p.area === 'termin' ? 'Termin' : p.area === 'putzplan' ? 'Im Putzplan' : 'Aufgabe'}: ${title}${p.due ? ' · ' + p.due : ''}`);
@@ -777,15 +910,17 @@ function saveParsed(p) {
 }
 function openAdd(pre) {
   let p = parseInput(pre || '');
-  let forced = null;
+  let forced = null, fp = null;
   sheet(`<h2>Neuer Eintrag</h2>
     <div class="inp"><input id="qIn" placeholder="Milch, Eier · Bad putzen jeden Samstag · Kinderarzt Di 9 Uhr" enterkeyhint="done" autocomplete="off" value="${esc(pre || '')}">${AND && AND.listen ? `<button class="ibtn" data-mic="qIn">${I.mic(22)}</button>` : ''}<button class="go" id="qGo">${I.send(22)}</button></div>
-    <div class="chips" id="qChips"></div><div class="sugg" id="qSugg"></div>
+    <div class="chips" id="qChips"></div><div class="chips" id="qPers"></div><div class="sugg" id="qSugg"></div>
     <p class="note" style="margin-top:14px">Mehrere Artikel mit Komma oder „und“. Datum und „jeden …“ werden erkannt; ein Tipp auf den Bereich ändert die Zuordnung.</p>`);
   const inp = $('#qIn');
   const upd = () => {
     p = parseInput(inp.value);
     if (forced) p.area = forced;
+    if (fp !== null) p.person = fp; else if (!p.person && S.person) p.person = S.person;
+    $('#qPers').innerHTML = inp.value.trim() && p.area !== 'einkauf' ? `<span class="note" style="margin:0 4px 0 2px">Für</span>` + [['', 'Alle']].concat(PEOPLE).map(([k, n, c]) => `<button class="pchip sm ${p.person === k ? 'on' : ''}" data-qp="${k}" style="--pc:${c || 'var(--brand)'}">${k ? '<i></i>' : ''}${esc(n)}</button>`).join('') : '';
     $('#qChips').innerHTML = inp.value.trim() ? AREAS.map(([k, n]) => `<button class="chip ${p.area === k ? 'fill' : ''}" data-area="${k}">${n}</button>`).join('') + (p.due && p.area !== 'einkauf' ? `<span class="chip on">${esc(p.due)}</span>` : '') : '';
     const top = Object.entries(S.freq).sort((a, b) => b[1] - a[1]).map(e => e[0]).filter(n => !S.tasks.some(t => isE(t) && nameOf(t) === n.toLowerCase())).slice(0, 5);
     $('#qSugg').innerHTML = !inp.value.trim() && top.length ? top.map(n => `<button class="chip" data-qsug="${esc(n)}">+ ${esc(n)}</button>`).join('') : '';
@@ -793,6 +928,7 @@ function openAdd(pre) {
   inp.addEventListener('input', () => { forced = null; upd(); });
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(); } });
   $('#qChips').addEventListener('click', e => { const b = e.target.closest('[data-area]'); if (b) { forced = b.dataset.area; upd(); inp.focus(); } });
+  $('#qPers').addEventListener('click', e => { const b = e.target.closest('[data-qp]'); if (b) { fp = b.dataset.qp; upd(); inp.focus(); } });
   $('#qSugg').addEventListener('click', e => { const b = e.target.closest('[data-qsug]'); if (b) { addEinkauf(b.dataset.qsug); upd(); } });
   const done = () => { if (!inp.value.trim()) return closeSheet(); saveParsed(p); closeSheet(); };
   $('#qGo').onclick = done;
@@ -801,11 +937,12 @@ function openAdd(pre) {
 }
 
 // ---------- Eintrag bearbeiten ----------
-function deleteTask(t) {
+function deleteTask(t, quiet) {
   S.tasks = S.tasks.filter(x => x !== t);
   const pendAdd = S.queue.findIndex(o => o.op === 'add' && o.tmp === t.id);
   if (pendAdd >= 0) { S.queue.splice(pendAdd, 1); save(); } else q({ op: 'delete', id: t.id });
   render();
+  if (quiet) return;
   snack(`„${t.content}“ gelöscht`, 'Rückgängig', () => { addTask({ content: t.content, project_id: t.project_id, section_id: t.section_id, labels: t.labels, description: t.description }); render(); });
 }
 function openTask(id) {
@@ -819,7 +956,7 @@ function openTask(id) {
       <div class="seg" id="qUnits" style="margin-top:10px">${UNITS.map(([k, n]) => `<button class="chip" data-unit="${esc(k)}">${esc(n)}</button>`).join('')}</div></div>` : ''}
     ${e ? `<div class="field"><label>Abteilung</label><div class="seg">${SEC_E.map(n => `<button class="chip ${secNameE(t.section_id) === n ? 'on' : ''}" data-mv="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>`
       : `<div class="field"><label>Fällig${dueText(t) ? ' · jetzt ' + esc(dueText(t)) : ''}</label><div class="seg">${[['heute', 'Heute'], ['morgen', 'Morgen'], ['übermorgen', 'Übermorgen'], ['nächsten Samstag', 'Samstag'], ['täglich', 'Täglich'], ['no date', 'Ohne Datum']].map(([k, n]) => `<button class="chip" data-due="${k}">${n}</button>`).join('')}</div></div>`}
-    ${!e && S.cfg.shared && S.collab.length > 1 ? `<div class="field"><label>Wer kümmert sich?</label><div class="seg">${S.collab.map(c => `<button class="chip ${cur === c.id ? 'on' : ''}" data-as="${esc(c.id)}">${esc(c.name.split(' ')[0])}</button>`).join('')}<button class="chip ${!cur || cur === 'null' ? 'on' : ''}" data-as="">Beide</button></div></div>` : ''}
+    ${!e && !isMuell(t) ? `<div class="field"><label>Für wen?</label><div class="seg">${[['', 'Alle', '']].concat(PEOPLE).map(([k, n, c]) => `<button class="pchip ${personOf(t) === k ? 'on' : ''}" data-tp="${k}" style="--pc:${c || 'var(--brand)'}">${k ? '<i></i>' : ''}${esc(n)}</button>`).join('')}</div></div>` : ''}
     <div class="btnrow"><button class="pill" id="tDel">Löschen</button><button class="pill pri" id="tSave">Fertig</button></div>`);
   const name = $('#tName');
   let fin = () => { const v = name.value.trim(); if (v && v !== t.content) updateTask(t, { content: v }); closeSheet(); };
@@ -869,7 +1006,7 @@ function openTask(id) {
     updateTask(t, body, { due: local });
     fin();
   });
-  $$('[data-as]').forEach(b => b.onclick = () => { const v = b.dataset.as || null; updateTask(t, { assignee_id: v }, { responsible_uid: v, assignee_id: v }); fin(); });
+  $$('[data-tp]').forEach(b => b.onclick = () => { setPerson(t, b.dataset.tp); fin(); });
 }
 
 // ---------- Blätter ----------
@@ -952,7 +1089,7 @@ function askCreate() {
   $('#cMake').onclick = async () => { await discover(true); LS.set('token', S.token); start(); };
 }
 
-const LOGO = `<svg width="52" height="52" viewBox="0 0 52 52"><rect width="52" height="52" rx="14" fill="#E4572E"/><path d="M12 25 26 13.5l14 10" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" transform="rotate(-4 26 20)"/><path d="M16 23.5V39h20V23.5" fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round"/><path d="m20.5 30.5 4 4 7-8" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const LOGO = `<svg width="52" height="52" viewBox="0 0 52 52"><rect width="52" height="52" rx="14" fill="#1D4F91"/><path d="M12 25 26 13.5l14 10" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" transform="rotate(-4 26 20)"/><path d="M16 23.5V39h20V23.5" fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round"/><path d="m20.5 30.5 4 4 7-8" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 // ---------- Eingaben ----------
 document.addEventListener('click', e => {
@@ -991,6 +1128,7 @@ document.addEventListener('click', e => {
   if (t.closest('#hAddGo')) return addFrom('#hAdd', 'aufgabe');
   if (t.closest('#pAddGo')) return addFrom('#pAdd', 'putzplan');
   const tab = t.closest('[data-tab]'); if (tab) { S.tab = tab.dataset.tab; return render(); }
+  const pc = t.closest('[data-person]'); if (pc) { S.person = pc.dataset.person; LS.set('person', S.person); return render(); }
   const pr = t.closest('[data-prog]');
   if (pr) {
     const p = PROGS[+pr.dataset.prog];
@@ -1001,7 +1139,7 @@ document.addEventListener('click', e => {
   }
   const mic = t.closest('[data-mic]'); if (mic) return listen(mic.dataset.mic);
   if (t.closest('#hubAdd')) return openAdd('');
-  if (t.closest('#hubMic')) { openAdd(''); return listen('qIn'); }
+  if (t.closest('#hubMic')) return listen('hub');
   if (t.closest('#hubGear')) return openSettings();
 });
 document.addEventListener('keydown', e => {
@@ -1014,6 +1152,7 @@ document.addEventListener('keydown', e => {
 function addFrom(sel, area) {
   const i = $(sel); if (!i || !i.value.trim()) return;
   const p = parseInput(i.value); p.area = area === 'putzplan' ? 'putzplan' : (p.area === 'termin' ? 'termin' : 'aufgabe');
+  if (!p.person && S.person) p.person = S.person;
   if (area === 'putzplan' && !p.due) p.due = 'jeden Samstag';
   saveParsed(p);
 }
@@ -1115,9 +1254,20 @@ $('#night').addEventListener('click', () => { S.nightOff = Date.now() + 30000; r
 // Spracheingabe über die Android-App
 let micTarget = null;
 function listen(target) { micTarget = target; try { AND.listen(); } catch (e) { toast('Spracheingabe nicht verfügbar'); } }
+window.onSpeechFail = () => toast('Keine Spracherkennung gefunden. Bitte die Google-App installieren oder aktualisieren.');
 window.onSpeech = text => {
-  const i = micTarget && $('#' + micTarget);
   if (!text) return;
+  if (micTarget === 'hub') {
+    // Tablet-Hub: Gesagtes direkt speichern, mit Rückgängig
+    const p = parseInput(text);
+    const before = S.tasks.length;
+    saveParsed(p);
+    const neu = S.tasks.slice(before);
+    const label = p.area === 'einkauf' ? 'Einkauf' : p.area === 'termin' ? 'Termin' : p.area === 'putzplan' ? 'Putzplan' : 'Aufgabe';
+    snack(`${label}: „${p.text}“`, neu.length ? 'Rückgängig' : '', () => neu.forEach(t => deleteTask(t, true)));
+    return;
+  }
+  const i = micTarget && $('#' + micTarget);
   if (i) { i.value = (i.value ? i.value + ', ' : '') + text; i.dispatchEvent(new Event('input')); i.focus(); }
 };
 window.onAndroidBack = () => {

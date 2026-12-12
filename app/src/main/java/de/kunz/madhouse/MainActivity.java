@@ -5,11 +5,16 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.speech.RecognizerIntent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -22,6 +27,10 @@ import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 
 /**
@@ -33,14 +42,29 @@ public class MainActivity extends Activity {
     private static final int SPRACHE = 42;
     private WebView web;
     private boolean wach = false;
+    private boolean vollbildAn = false;
+    private FrameLayout wurzel;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         web = new WebView(this);
         boolean nacht = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        web.setBackgroundColor(Color.parseColor(nacht ? "#1C1B1A" : "#FAF6EF"));
-        setContentView(web);
+        web.setBackgroundColor(Color.parseColor(nacht ? "#0A1220" : "#F2F5F9"));
+        wurzel = new FrameLayout(this);
+        wurzel.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(wurzel);
+        // Im Vollbild (Tablet-Hub) verkleinert Android das Fenster nicht für die Tastatur:
+        // deshalb die Tastaturhöhe selbst als Abstand unten setzen, damit Eingabefelder sichtbar bleiben.
+        wurzel.setOnApplyWindowInsetsListener((v, ins) -> {
+            int unten = 0;
+            if (vollbildAn) {
+                if (Build.VERSION.SDK_INT >= 30) unten = ins.getInsets(WindowInsets.Type.ime()).bottom;
+                else unten = ins.getSystemWindowInsetBottom();
+            }
+            v.setPadding(0, 0, 0, unten);
+            return ins;
+        });
 
         final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
                 .setDomain(HOST)
@@ -106,8 +130,34 @@ public class MainActivity extends Activity {
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
                 i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Was soll auf die Liste?");
                 try { startActivityForResult(i, SPRACHE); }
-                catch (Exception e) { web.evaluateJavascript("window.onSpeech && window.onSpeech('')", null); }
+                catch (Exception e) { web.evaluateJavascript("window.onSpeechFail && window.onSpeechFail()", null); }
             });
+        }
+
+        /** Holt Daten ohne CORS-Grenzen (nur freigegebene Server), Antwort über window.__httpCb(id, status, text). */
+        @JavascriptInterface
+        public void httpGet(final String id, final String adresse) {
+            new Thread(() -> {
+                int status = 0; String text = "";
+                try {
+                    URL u = new URL(adresse);
+                    if (!"https".equals(u.getProtocol()) || !u.getHost().endsWith("adsb.lol")) throw new Exception("nicht erlaubt");
+                    HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                    c.setConnectTimeout(8000); c.setReadTimeout(12000);
+                    c.setRequestProperty("User-Agent", "MadhousePlanner/1.0 (privat)");
+                    status = c.getResponseCode();
+                    InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();
+                    if (in != null) {
+                        ByteArrayOutputStream b = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192]; int n;
+                        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+                        text = b.toString("UTF-8");
+                    }
+                    c.disconnect();
+                } catch (Exception e) { status = 0; }
+                final String js = "window.__httpCb && window.__httpCb(" + JSONObject.quote(id) + "," + status + "," + JSONObject.quote(text) + ")";
+                new Handler(Looper.getMainLooper()).post(() -> { if (web != null) web.evaluateJavascript(js, null); });
+            }).start();
         }
     }
 
@@ -117,11 +167,13 @@ public class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void vollbild(boolean an) {
+        vollbildAn = an;
         View d = getWindow().getDecorView();
         if (an) d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
         else d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        if (wurzel != null) { wurzel.setPadding(0, 0, 0, 0); wurzel.requestApplyInsets(); }
     }
 
     @Override

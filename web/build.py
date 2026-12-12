@@ -5,7 +5,7 @@ python3 web/build.py --android  -> app/src/main/assets/www/ (Android-App)
 import os, sys, shutil
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(here)
 rd = lambda n: open(os.path.join(here, n), encoding='utf-8').read()
-s = rd('page.html').replace('/*SORT*/', rd('sortieren.js')).replace('/*APP*/', rd('main.js'))
+s = rd('page.html').replace('/*SORT*/', rd('sortieren.js') + '\n' + rd('karte.js')).replace('/*APP*/', rd('main.js'))
 ver = os.environ.get('GITHUB_RUN_NUMBER')
 s = s.replace('__BUILD__', ('1.0.' + ver) if ver else 'dev')
 android = '--android' in sys.argv
