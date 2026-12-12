@@ -79,10 +79,53 @@ function zerlegen(gesprochen) {
   return out.map(gross).filter(s => s.length > 1);
 }
 
+
+// ---------- Mengen ----------
+// Gespeichert wird lesbar im Titel: "2 l Milch", "500 g Hack", "3 Bananen". Alte Form "Milch · 2x" wird auch erkannt.
+const EINHEITEN = [
+  ['g', ['g', 'gr', 'gramm']], ['kg', ['kg', 'kilo', 'kilogramm']], ['ml', ['ml', 'milliliter']], ['l', ['l', 'liter', 'ltr']],
+  ['Pck.', ['pck', 'packung', 'packungen', 'pack', 'päckchen', 'packs']], ['Fl.', ['fl', 'flasche', 'flaschen']],
+  ['Dose', ['dose', 'dosen']], ['Becher', ['becher']], ['Glas', ['glas', 'gläser']], ['Kiste', ['kiste', 'kisten', 'kasten', 'kästen']],
+  ['Bund', ['bund']], ['Netz', ['netz', 'netze']], ['Beutel', ['beutel', 'tüte', 'tüten']], ['Rolle', ['rolle', 'rollen']], ['Tafel', ['tafel', 'tafeln']],
+  ['', ['stück', 'stk', 'st']],
+];
+const MEHRZAHL = { Dose: 'Dosen', Glas: 'Gläser', Kiste: 'Kisten', Netz: 'Netze', Rolle: 'Rollen', Tafel: 'Tafeln' };
+function einheit(w) {
+  const l = String(w || '').toLowerCase().replace(/\.$/, '');
+  for (const [k, liste] of EINHEITEN) if (liste.includes(l)) return k;
+  return null;
+}
+const ZAHL = '(\\d+(?:[.,]\\d+)?|' + Object.keys(ZAHLWORT).join('|') + ')';
+const RE_VORN = new RegExp('^' + ZAHL + '\\s*(?:x|×)?\\s*([a-zäöü]+\\.?)?\\s+(.+)$', 'i');
+function zahl(z) { z = String(z).toLowerCase(); return ZAHLWORT[z] ? +ZAHLWORT[z] : parseFloat(z.replace(',', '.')); }
+function menge(text) {
+  let s = String(text || '').trim(), n = 1, unit = '';
+  let m = /\s*·\s*(\d+)\s*x$/i.exec(s) || /\s+(?:(\d+)\s*[x×]|[x×]\s*(\d+))$/i.exec(s);
+  if (m) { n = +(m[1] || m[2]); s = s.slice(0, m.index).trim(); return { n, unit, name: s }; }
+  m = RE_VORN.exec(s);
+  if (m) {
+    const e = m[2] ? einheit(m[2]) : '';
+    if (e !== null) return { n: zahl(m[1]) || 1, unit: e, name: m[3].trim() };
+    return { n: zahl(m[1]) || 1, unit: '', name: (m[2] + ' ' + m[3]).trim() };
+  }
+  m = /^(\d+(?:[.,]\d+)?)(g|kg|ml|l)\s+(.+)$/i.exec(s);
+  if (m) return { n: zahl(m[1]), unit: einheit(m[2]), name: m[3].trim() };
+  return { n, unit, name: s };
+}
+function zahlText(n) { return String(Math.round(n * 100) / 100).replace('.', ','); }
+function einheitText(unit, n) { return n !== 1 && MEHRZAHL[unit] ? MEHRZAHL[unit] : unit; }
+// kurze Anzeige für das Mengen-Schild: "2 l", "3×", "" bei 1 Stück
+function mengeKurz(m) { if (!m.unit && m.n === 1) return ''; return m.unit ? zahlText(m.n) + ' ' + einheitText(m.unit, m.n) : zahlText(m.n) + '×'; }
+function mengeTitel(m) {
+  const name = m.name.charAt(0).toUpperCase() + m.name.slice(1);
+  if (!m.unit && m.n === 1) return name;
+  return zahlText(m.n) + ' ' + (m.unit ? einheitText(m.unit, m.n) + ' ' : '') + name;
+}
+
 function aufzaehlen(liste) {
   if (liste.length <= 1) return liste.join('');
   return liste.slice(0, -1).join(', ') + ' und ' + liste[liste.length - 1];
 }
 
-const SORT = { abteilung, zerlegen, gross, aufzaehlen, ABTEILUNGEN };
+const SORT = { abteilung, zerlegen, gross, aufzaehlen, menge, mengeKurz, mengeTitel, einheitText, zahlText, ABTEILUNGEN };
 if (typeof module !== 'undefined') module.exports = SORT;

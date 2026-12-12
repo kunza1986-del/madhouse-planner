@@ -101,6 +101,15 @@ async function api(method, path, body) {
   const t = await r.text();
   return t ? JSON.parse(t) : null;
 }
+// Reihenfolge gibt es nur über die Sync-Schnittstelle
+async function syncCmd(type, args) {
+  const uuid = (crypto.randomUUID && crypto.randomUUID()) || ('u' + Date.now() + Math.random().toString(16).slice(2));
+  const r = await fetch(API + '/sync', { method: 'POST', headers: { Authorization: 'Bearer ' + S.token }, body: new URLSearchParams({ commands: JSON.stringify([{ type, uuid, args }]) }) });
+  if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+  const j = await r.json();
+  const st = j && j.sync_status && j.sync_status[uuid];
+  if (st && st !== 'ok') { const e = new Error('sync'); e.status = 400; throw e; }
+}
 async function getAll(path) {
   let out = [], cursor = null;
   do {
@@ -159,12 +168,16 @@ async function flush() {
         const id = String(t.id);
         const loc = S.tasks.find(x => x.id === op.tmp);
         if (loc) Object.assign(loc, t, { id });
-        S.queue.forEach(o => { if (o.id === op.tmp) o.id = id; });
+        S.queue.forEach(o => { if (o.id === op.tmp) o.id = id; if (o.ids) o.ids = o.ids.map(x => x === op.tmp ? id : x); });
         S.done.items.forEach(o => { if (o.id === op.tmp) o.id = id; });
       } else if (op.op === 'close') await api('POST', '/tasks/' + op.id + '/close');
       else if (op.op === 'reopen') await api('POST', '/tasks/' + op.id + '/reopen');
       else if (op.op === 'delete') await api('DELETE', '/tasks/' + op.id);
       else if (op.op === 'move') await api('POST', '/tasks/' + op.id + '/move', op.body);
+      else if (op.op === 'reorder') {
+        const items = op.ids.map((id, i) => ({ id, child_order: i + 1 })).filter(x => !String(x.id).startsWith('tmp'));
+        if (items.length) await syncCmd('item_reorder', { items });
+      }
       else if (op.op === 'update') {
         const t = await api('POST', '/tasks/' + op.id, op.body);
         const loc = S.tasks.find(x => x.id === op.id);
@@ -195,6 +208,8 @@ async function sync(full = true) {
       const pend = S.tasks.filter(t => String(t.id).startsWith('tmp'));
       S.tasks = server.filter(t => !closing.has(t.id)).concat(pend);
       for (const o of S.queue) if (o.op === 'update') { const t = S.tasks.find(x => x.id === o.id); if (t) Object.assign(t, o.local || {}); }
+      for (const o of S.queue) if (o.op === 'reorder') o.ids.forEach((id, i) => { const t = S.tasks.find(x => x.id === id); if (t) t.child_order = i + 1; });
+      for (const o of S.queue) if (o.op === 'move') { const t = S.tasks.find(x => x.id === o.id); if (t) t.section_id = o.body.section_id; }
       S.lastSync = Date.now(); LS.set('lastSync', S.lastSync);
     }
     S.syncState = S.queue.length ? 'wait' : 'ok';
@@ -310,11 +325,16 @@ function srcHTML(t) {
   if (l.includes('alexa')) return `<span class="src" title="Alexa">${I.alexa(16)}</span>`;
   return '';
 }
+const GRIP = `<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="6" cy="4" r="1.6"/><circle cx="12" cy="4" r="1.6"/><circle cx="6" cy="9" r="1.6"/><circle cx="12" cy="9" r="1.6"/><circle cx="6" cy="14" r="1.6"/><circle cx="12" cy="14" r="1.6"/></svg>`;
 function itemHTML(t, opts = {}) {
   const sub = opts.sub != null ? opts.sub : dueText(t);
+  let name = t.content, qty = '';
+  if (isE(t)) { const m = SORT.menge(t.content); name = m.name; const k = SORT.mengeKurz(m); if (k) qty = `<span class="qty" data-open="${esc(t.id)}">${esc(k)}</span>`; }
   return `<div class="it" data-id="${esc(t.id)}"><button class="ck" data-ck="${esc(t.id)}" aria-label="Abhaken"></button>
-    <div class="tx" data-open="${esc(t.id)}"><b>${esc(t.content)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${srcHTML(t)}${opts.who === false ? '' : whoHTML(t)}</div>`;
+    <div class="tx" data-open="${esc(t.id)}"><b>${esc(name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${qty}${srcHTML(t)}${opts.who === false ? '' : whoHTML(t)}${opts.grip ? `<span class="grip" aria-label="Verschieben">${GRIP}</span>` : ''}</div>`;
 }
+const nameOf = t => SORT.menge(t.content).name.toLowerCase();
+const orderKey = t => t.child_order != null ? +t.child_order : 1e6 + (parseInt(String(t.id).slice(3)) || 0) / 1e13;
 
 function muellCard(big) {
   const p = nextPickup();
@@ -382,15 +402,19 @@ function renderEinkauf() {
     <button class="pill ${S.shop ? '' : 'pri'}" id="bShop">${S.shop ? 'Fertig' : 'Einkaufen'}</button></div>`;
   if (!S.shop) {
     h += `<div class="inp" style="margin-bottom:10px"><input id="eAdd" placeholder="Artikel hinzufügen" enterkeyhint="done" autocomplete="off">${AND && AND.listen ? `<button class="ibtn" data-mic="eAdd">${I.mic(22)}</button>` : ''}<button class="go" id="eAddGo" aria-label="Hinzufügen">${I.plus(22)}</button></div>`;
-    const have = new Set(items.map(t => t.content.toLowerCase().replace(/\s*·\s*\d+x$/, '')));
+    const have = new Set(items.map(nameOf));
     const sug = Object.entries(S.freq).filter(([n]) => !have.has(n.toLowerCase())).sort((a, b) => b[1] - a[1]).slice(0, 6);
     if (sug.length) h += `<div class="sugg" style="margin:0 0 6px">${sug.map(([n]) => `<button class="chip" data-sug="${esc(n)}">+ ${esc(n)}</button>`).join('')}</div>`;
   }
   if (!items.length) h += `<div class="card empty"><b>Nichts mehr auf der Liste.</b>Kühlschrank voll?</div>`;
+  h += `<div id="eGroups">`;
   for (const g of order) {
     if (!groups[g]) continue;
-    h += `<div class="sec"><span class="dot" style="background:${SEC_COL[g]}"></span>${esc(g)}</div><div class="list">${groups[g].map(t => itemHTML(t, { sub: '', who: false })).join('')}</div>`;
+    groups[g].sort((a, b) => orderKey(a) - orderKey(b));
+    h += `<div class="grp" data-sec="${esc(g)}"><div class="sec"><span class="dot" style="background:${SEC_COL[g]}"></span>${esc(g)}<span class="grow"></span><span class="grip" aria-label="Abteilung verschieben">${GRIP}</span></div>
+      <div class="list" data-sec="${esc(g)}">${groups[g].map(t => itemHTML(t, { sub: '', who: false, grip: true })).join('')}</div></div>`;
   }
+  h += `</div>`;
   const done = S.done.day === today() ? S.done.items.filter(x => x.project_id === S.cfg.einkauf) : [];
   if (done.length && !S.shop) {
     h += `<button class="more" id="bShowDone">${S.showDone ? 'Erledigte ausblenden' : `${done.length} erledigt anzeigen`}</button>`;
@@ -541,18 +565,21 @@ function addEinkauf(text, silent) {
   if (!items.length) return [];
   const added = [];
   for (const a of items) {
-    const base = a.toLowerCase();
-    const ex = S.tasks.find(t => isE(t) && t.content.toLowerCase().replace(/\s*·\s*\d+x$/, '') === base);
+    const m = SORT.menge(a);
+    if (!m.name) continue;
+    const ex = S.tasks.find(t => isE(t) && nameOf(t) === m.name.toLowerCase());
     if (ex) {
-      const m = /·\s*(\d+)x$/.exec(ex.content);
-      const n = (m ? +m[1] : 1) + 1;
-      updateTask(ex, { content: ex.content.replace(/\s*·\s*\d+x$/, '') + ` · ${n}x` });
+      const e = SORT.menge(ex.content);
+      const neu = e.unit === m.unit ? { n: e.n + m.n, unit: e.unit, name: e.name } : { n: m.n, unit: m.unit, name: e.name };
+      updateTask(ex, { content: SORT.mengeTitel(neu) });
+      added.push(SORT.mengeTitel(neu));
     } else {
-      const g = SORT.abteilung(a);
-      addTask({ content: a, project_id: S.cfg.einkauf, section_id: S.cfg.secE[g] || S.cfg.secE['Sonstiges'] });
+      const g = SORT.abteilung(m.name);
+      addTask({ content: SORT.mengeTitel(m), project_id: S.cfg.einkauf, section_id: S.cfg.secE[g] || S.cfg.secE['Sonstiges'] });
+      added.push(SORT.mengeTitel(m));
     }
-    S.freq[a] = (S.freq[a] || 0) + 1;
-    added.push(a);
+    const key = SORT.mengeTitel({ n: 1, unit: '', name: m.name });
+    S.freq[key] = (S.freq[key] || 0) + 1;
   }
   LS.set('freq', S.freq);
   render();
@@ -561,7 +588,7 @@ function addEinkauf(text, silent) {
 }
 function startShop() { S.shop = true; S.shopOrder = []; S.showDone = false; render(); }
 function endShop() {
-  if (S.shopOrder.length) {
+  if (S.shopOrder.length && !LS.get('order-manual-' + S.store, false)) {
     const old = shopOrderFor(S.store);
     LS.set('order-' + S.store, S.shopOrder.concat(old.filter(n => !S.shopOrder.includes(n))));
   }
@@ -593,6 +620,7 @@ function parseInput(text) {
   return { area, text: rest, due };
 }
 const TASKVERB = /\b(machen|putzen|anrufen|prüfen|abholen|bringen|zahlen|bezahlen|überweisen|reparieren|erledigen|schreiben|buchen|aufräumen|waschen|wechseln|mähen|saugen|staubsaugen|räumen|kündigen|bestellen|vereinbaren|klären|ausmisten|fragen|abgeben|einräumen|ausräumen|tauschen|streichen|gießen|backen|kochen|planen|organisieren|anmelden|abmelden|beantragen|zurückschicken|zurückgeben|wegbringen|sortieren|spülen|entkalken|reinigen)\b/i;
+const UNITS = [['', 'Stück'], ['g', 'g'], ['kg', 'kg'], ['ml', 'ml'], ['l', 'l'], ['Pck.', 'Packung'], ['Fl.', 'Flasche'], ['Dose', 'Dose'], ['Glas', 'Glas'], ['Becher', 'Becher'], ['Bund', 'Bund']];
 const AREAS = [['einkauf', 'Einkauf'], ['aufgabe', 'Aufgabe'], ['putzplan', 'Putzplan'], ['termin', 'Termin']];
 function saveParsed(p) {
   if (!p.text) return;
@@ -616,7 +644,7 @@ function openAdd(pre) {
     p = parseInput(inp.value);
     if (forced) p.area = forced;
     $('#qChips').innerHTML = inp.value.trim() ? AREAS.map(([k, n]) => `<button class="chip ${p.area === k ? 'fill' : ''}" data-area="${k}">${n}</button>`).join('') + (p.due && p.area !== 'einkauf' ? `<span class="chip on">${esc(p.due)}</span>` : '') : '';
-    const top = Object.entries(S.freq).sort((a, b) => b[1] - a[1]).map(e => e[0]).filter(n => !S.tasks.some(t => isE(t) && t.content.toLowerCase().startsWith(n.toLowerCase()))).slice(0, 5);
+    const top = Object.entries(S.freq).sort((a, b) => b[1] - a[1]).map(e => e[0]).filter(n => !S.tasks.some(t => isE(t) && nameOf(t) === n.toLowerCase())).slice(0, 5);
     $('#qSugg').innerHTML = !inp.value.trim() && top.length ? top.map(n => `<button class="chip" data-qsug="${esc(n)}">+ ${esc(n)}</button>`).join('') : '';
   };
   inp.addEventListener('input', () => { forced = null; upd(); });
@@ -641,14 +669,42 @@ function openTask(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   const e = isE(t);
   const cur = String(t.responsible_uid || t.assignee_id || '');
+  const mg = e ? SORT.menge(t.content) : null;
   sheet(`<h2>${e ? 'Artikel' : isWaesche(t) ? 'Wäsche' : 'Eintrag'}</h2>
-    <div class="field"><input id="tName" value="${esc(t.content)}" enterkeyhint="done" autocomplete="off"></div>
+    <div class="field"><input id="tName" value="${esc(e ? mg.name : t.content)}" enterkeyhint="done" autocomplete="off"></div>
+    ${e ? `<div class="field"><label>Menge</label><div class="qtyrow"><button class="qb" id="qMinus" aria-label="Weniger">−</button><input id="qN" inputmode="decimal" autocomplete="off"><button class="qb" id="qPlus" aria-label="Mehr">+</button></div>
+      <div class="seg" id="qUnits" style="margin-top:10px">${UNITS.map(([k, n]) => `<button class="chip" data-unit="${esc(k)}">${esc(n)}</button>`).join('')}</div></div>` : ''}
     ${e ? `<div class="field"><label>Abteilung</label><div class="seg">${SEC_E.map(n => `<button class="chip ${secNameE(t.section_id) === n ? 'on' : ''}" data-mv="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>`
       : `<div class="field"><label>Fällig${dueText(t) ? ' · jetzt ' + esc(dueText(t)) : ''}</label><div class="seg">${[['heute', 'Heute'], ['morgen', 'Morgen'], ['übermorgen', 'Übermorgen'], ['nächsten Samstag', 'Samstag'], ['no date', 'Ohne Datum']].map(([k, n]) => `<button class="chip" data-due="${k}">${n}</button>`).join('')}</div></div>`}
     ${!e && S.cfg.shared && S.collab.length > 1 ? `<div class="field"><label>Wer kümmert sich?</label><div class="seg">${S.collab.map(c => `<button class="chip ${cur === c.id ? 'on' : ''}" data-as="${esc(c.id)}">${esc(c.name.split(' ')[0])}</button>`).join('')}<button class="chip ${!cur || cur === 'null' ? 'on' : ''}" data-as="">Beide</button></div></div>` : ''}
     <div class="btnrow"><button class="pill" id="tDel">Löschen</button><button class="pill pri" id="tSave">Fertig</button></div>`);
   const name = $('#tName');
-  const fin = () => { const v = name.value.trim(); if (v && v !== t.content) updateTask(t, { content: v }); closeSheet(); };
+  let fin = () => { const v = name.value.trim(); if (v && v !== t.content) updateTask(t, { content: v }); closeSheet(); };
+  if (e) {
+    const nIn = $('#qN');
+    const show = () => { nIn.value = SORT.zahlText(mg.n); $$('[data-unit]').forEach(b => b.classList.toggle('on', b.dataset.unit === mg.unit)); };
+    const step = () => (mg.unit === 'g' || mg.unit === 'ml') ? 100 : (mg.unit === 'kg' || mg.unit === 'l') ? 0.5 : 1;
+    const read = () => { const v = parseFloat(String(nIn.value).replace(',', '.')); if (v > 0) mg.n = v; };
+    nIn.addEventListener('change', read);
+    nIn.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); fin(); } });
+    $('#qPlus').onclick = () => { read(); mg.n = Math.round((mg.n + step()) * 100) / 100; show(); vib(8); };
+    $('#qMinus').onclick = () => { read(); mg.n = Math.max(step(), Math.round((mg.n - step()) * 100) / 100); show(); vib(8); };
+    $$('[data-unit]').forEach(b => b.onclick = () => {
+      read();
+      const u = b.dataset.unit, small = x => x === 'g' || x === 'ml';
+      if (small(u) && !small(mg.unit)) mg.n = mg.n < 10 ? 500 : mg.n;
+      else if (!small(u) && small(mg.unit)) mg.n = 1;
+      mg.unit = u; show();
+    });
+    show();
+    fin = () => {
+      read();
+      const v = name.value.trim() || mg.name;
+      const c = SORT.mengeTitel({ n: mg.n, unit: mg.unit, name: v });
+      if (c !== t.content) updateTask(t, { content: c });
+      closeSheet();
+    };
+  }
   name.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); fin(); } });
   $('#tSave').onclick = fin;
   $('#tDel').onclick = () => { closeSheet(); deleteTask(t); };
@@ -698,7 +754,7 @@ function openSettings() {
   $('#sSync').onclick = async () => { closeSheet(); await discover(false).catch(() => { }); sync(true); };
   $('#sOut').onclick = () => { if (!confirmOut()) return; localStorage.clear(); location.reload(); };
   $('#sHub').onclick = () => { S.hub = !S.hub; LS.set('hub', S.hub); closeSheet(); render(); };
-  $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
+  $('#sOrder').onclick = () => { LS.set('order-' + S.store, null); LS.set('order-manual-' + S.store, null); toast('Reihenfolge zurückgesetzt'); };
   $$('[data-sstore]').forEach(b => b.onclick = () => { S.store = b.dataset.sstore; LS.set('store', S.store); openSettings(); render(); });
   $$('[data-theme]').forEach(b => b.onclick = () => { S.theme = b.dataset.theme; LS.set('theme', S.theme); applyTheme(); openSettings(); });
 }
@@ -804,6 +860,97 @@ function addFrom(sel, area) {
   if (area === 'putzplan' && !p.due) p.due = 'jeden Samstag';
   saveParsed(p);
 }
+
+// ---------- Ziehen und Ablegen (Einkaufsliste) ----------
+// Griff rechts am Artikel: Reihenfolge und Abteilung ändern (für beide sichtbar, über Todoist).
+// Griff an der Abteilung: Reihenfolge der Abteilungen je Markt (auf diesem Gerät).
+let drag = null;
+document.addEventListener('pointerdown', e => {
+  const g = e.target.closest('#s-einkauf .grip');
+  if (!g || drag) return;
+  const el = g.closest('.it') || g.closest('.grp');
+  if (!el) return;
+  e.preventDefault();
+  const r = el.getBoundingClientRect();
+  const ph = document.createElement('div');
+  ph.className = 'ph ' + (el.classList.contains('it') ? 'ph-it' : 'ph-grp');
+  ph.style.height = r.height + 'px';
+  el.after(ph);
+  Object.assign(el.style, { position: 'fixed', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', zIndex: 50, pointerEvents: 'none' });
+  el.classList.add('dragging');
+  document.body.appendChild(el);
+  drag = { el, ph, item: el.classList.contains('it'), off: e.clientY - r.top, y: e.clientY, pid: e.pointerId };
+  try { g.setPointerCapture(e.pointerId); } catch (x) { }
+  vib(15);
+  requestAnimationFrame(dragTick);
+});
+document.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  e.preventDefault();
+  drag.y = e.clientY;
+  drag.el.style.top = (e.clientY - drag.off) + 'px';
+  dragPlace();
+}, { passive: false });
+function dragPlace() {
+  const y = drag.y, ph = drag.ph;
+  if (drag.item) {
+    const lists = $$('#s-einkauf .list[data-sec]');
+    let target = lists[lists.length - 1];
+    for (const l of lists) { if (y < l.getBoundingClientRect().bottom + 14) { target = l; break; } }
+    if (!target) return;
+    const rows = [...target.querySelectorAll('.it')];
+    const before = rows.find(x => { const b = x.getBoundingClientRect(); return y < b.top + b.height / 2; });
+    if (before) { if (before.previousSibling !== ph) target.insertBefore(ph, before); }
+    else if (target.lastChild !== ph) target.appendChild(ph);
+  } else {
+    const box = $('#eGroups'); if (!box) return;
+    const grps = [...box.querySelectorAll('.grp')];
+    const before = grps.find(x => { const b = x.getBoundingClientRect(); return y < b.top + b.height / 2; });
+    if (before) { if (before.previousSibling !== ph) box.insertBefore(ph, before); }
+    else if (box.lastChild !== ph) box.appendChild(ph);
+  }
+}
+function dragTick() {
+  if (!drag) return;
+  const m = $('#main'), r = m.getBoundingClientRect();
+  const edge = 70;
+  let v = 0;
+  if (drag.y < r.top + edge) v = -Math.ceil((r.top + edge - drag.y) / 6);
+  else if (drag.y > r.bottom - edge) v = Math.ceil((drag.y - r.bottom + edge) / 6);
+  if (v) { m.scrollTop += v; dragPlace(); }
+  requestAnimationFrame(dragTick);
+}
+function dragEnd(e) {
+  if (!drag || (e && e.pointerId !== drag.pid)) return;
+  const { el, ph, item } = drag;
+  drag = null;
+  el.classList.remove('dragging');
+  el.removeAttribute('style');
+  ph.replaceWith(el);
+  if (item) {
+    const list = el.closest('.list[data-sec]');
+    const id = el.dataset.id, t = S.tasks.find(x => x.id === id);
+    if (!list || !t) return render();
+    const sid = S.cfg.secE[list.dataset.sec] || S.cfg.secE['Sonstiges'];
+    if (t.section_id !== sid) {
+      t.section_id = sid;
+      if (String(t.id).startsWith('tmp')) { const a = S.queue.find(o => o.op === 'add' && o.tmp === t.id); if (a) a.body.section_id = sid; }
+      else q({ op: 'move', id: t.id, body: { section_id: sid } });
+    }
+    const ids = [...list.querySelectorAll('.it')].map(x => x.dataset.id);
+    ids.forEach((x, i) => { const tt = S.tasks.find(k => k.id === x); if (tt) tt.child_order = i + 1; });
+    q({ op: 'reorder', ids });
+  } else {
+    const order = $$('#eGroups .grp').map(x => x.dataset.sec);
+    LS.set('order-' + S.store, order.concat(SEC_E.filter(n => !order.includes(n))));
+    LS.set('order-manual-' + S.store, true);
+  }
+  vib(10);
+  render();
+}
+document.addEventListener('pointerup', dragEnd);
+document.addEventListener('pointercancel', dragEnd);
+
 $('#fab').onclick = () => openAdd('');
 $('#bSettings').onclick = openSettings;
 $('#night').addEventListener('click', () => { S.nightOff = Date.now() + 30000; renderNight(); });

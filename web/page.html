@@ -99,6 +99,23 @@ main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 16px ca
 .it .tag{font-size:12px;font-weight:600;color:var(--muted);display:inline-flex;align-items:center;gap:4px}
 .it .who{width:28px;height:28px;border-radius:50%;border:1.5px dashed var(--line);display:grid;place-items:center;font:700 12px Nunito,sans-serif;color:var(--muted);flex:0 0 auto}
 .it .who.set{border:1.5px solid var(--haushalt);color:var(--haushalt)}
+.it .qty{flex:0 0 auto;font:700 14px Nunito,sans-serif;color:var(--einkauf);background:color-mix(in srgb,var(--einkauf) 14%,transparent);border-radius:999px;padding:3px 10px;white-space:nowrap}
+body.shop .it .qty{font-size:18px;padding:4px 12px}
+.grip{flex:0 0 auto;width:34px;height:40px;margin:-8px -8px -8px -4px;display:grid;place-items:center;color:var(--muted);opacity:.55;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none}
+.sec .grip{height:30px;margin:-6px -4px -6px 0}
+.sec .grow{flex:1}
+.it.dragging,.grp.dragging{box-shadow:0 12px 32px rgba(0,0,0,.25);border-radius:14px;transform:scale(1.02);opacity:.96;transition:none}
+.it.dragging .grip,.grp.dragging .grip{opacity:1;color:var(--brand)}
+.grp.dragging{background:var(--bg);padding:2px 6px}
+.ph{border-radius:12px;background:color-mix(in srgb,var(--brand) 10%,transparent);border:2px dashed color-mix(in srgb,var(--brand) 45%,transparent)}
+.ph-it{margin:4px 8px}
+.ph-grp{margin:12px 0}
+.list:empty{min-height:8px}
+.qtyrow{display:flex;gap:10px;align-items:center}
+.qtyrow input{flex:1;text-align:center;font:700 22px Nunito,sans-serif;border:1.5px solid var(--line);border-radius:12px;padding:10px;background:var(--card);outline:0;min-width:0;color:var(--ink)}
+.qtyrow input:focus{border-color:var(--brand)}
+.qb{width:52px;height:52px;border-radius:14px;background:var(--card);border:1.5px solid var(--line);font:700 26px Nunito,sans-serif;color:var(--ink);flex:0 0 auto}
+.qb:active{background:var(--line)}
 .it .src{width:16px;height:16px;color:var(--muted);flex:0 0 auto}
 .empty{text-align:center;color:var(--muted);padding:26px 18px;font-size:15px}
 .empty b{display:block;font:800 18px Nunito,sans-serif;color:var(--ink);margin-bottom:4px}
