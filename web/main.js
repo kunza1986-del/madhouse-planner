@@ -573,6 +573,8 @@ function weatherTile() {
 
 // ---------- SCA-Flotte live (adsb.lol, ungefiltert) ----------
 const FLEET = ['D-CAFE', 'D-CNNN', 'D-CWAG', 'D-CSCB', 'D-CSGD', 'D-CHDJ'];
+// Transponder-Adressen (hexdb.io), damit auch Jets ohne aktuelles Signal ihren letzten Standort bekommen
+const FLEET_HEX = { 'D-CAFE': '3cc086', 'D-CNNN': '3ce3b3', 'D-CWAG': '3cfa1e', 'D-CSCB': '3cefbd', 'D-CSGD': '3cf027', 'D-CHDJ': '3cd2d3' };
 const APS = { EDRY: [49.3069, 8.4514], EDDK: [50.8659, 7.1427], EDDG: [52.1346, 7.6848], EDDH: [53.6304, 9.9882], EDDM: [48.3538, 11.7861], EDDF: [50.0333, 8.5706], EDDL: [51.2895, 6.7668], EDDS: [48.6899, 9.2220], EDDB: [52.3667, 13.5033], EDDP: [51.4239, 12.2364], EDDN: [49.4987, 11.0669], EDFH: [49.9487, 7.2639], EDSB: [48.7794, 8.0805], EDDV: [52.4611, 9.6850], EDDW: [53.0475, 8.7867], EDNY: [47.6713, 9.5115], EDJA: [47.9888, 10.2395], EDFE: [49.9607, 8.6436], EDFM: [49.4727, 8.5143], EDTY: [49.1181, 9.7839], EDMA: [48.4252, 10.9317], EDXW: [54.9132, 8.3405], EDHL: [53.8054, 10.7192], ETNL: [53.9182, 12.2783],
   LOWW: [48.1103, 16.5697], LOWS: [47.7933, 13.0043], LOWI: [47.2602, 11.3439], LOWG: [46.9911, 15.4396], LOWL: [48.2332, 14.1875], LFPB: [48.9694, 2.4414], LFPG: [49.0097, 2.5479], LFMN: [43.6584, 7.2159], LFML: [43.4393, 5.2214], LFMD: [43.5420, 6.9535], LFTZ: [43.2050, 6.4820], LFLB: [45.6380, 5.8802], LFLL: [45.7256, 5.0811], LFBD: [44.8283, -0.7156], LFSB: [47.5896, 7.5299], LFKJ: [41.9236, 8.8029], LFLS: [45.3629, 5.3294], LFPO: [48.7233, 2.3794], LFST: [48.5383, 7.6282],
   LEPA: [39.5517, 2.7388], LEIB: [38.8729, 1.3731], LEBL: [41.2971, 2.0785], LEMD: [40.4719, -3.5626], LEMG: [36.6749, -4.4991], LEGE: [41.9010, 2.7605], LEAL: [38.2822, -0.5582], LEMH: [39.8626, 4.2186], LPPT: [38.7742, -9.1342], LPFR: [37.0144, -7.9659], LPPR: [41.2481, -8.6814],
@@ -633,10 +635,39 @@ async function loadFleet(force) {
     }
     LS.set('fleet', FL); flErr = '';
     await enrichFlights();
+    await lastKnown();
     LS.set('fleet', FL);
   } catch (e) { flErr = 'Flugdaten nicht erreichbar'; }
   flBusy = false;
   if (S.hub) renderHub();
+}
+// Letzter bekannter Standort aus dem Verlauf (heute, sonst bis 7 Tage zurück)
+async function lastKnown() {
+  for (const r of FLEET) {
+    const f = FL[r];
+    if (f && Date.now() - f.ts < 3 * 3600000) continue;
+    const HT = LS.get('fleet-ht', {});
+    if (HT[r] && Date.now() - HT[r] < 45 * 60000) continue;
+    HT[r] = Date.now(); LS.set('fleet-ht', HT);
+    const hx = FLEET_HEX[r]; if (!hx) continue;
+    const mark = FL[r] = f || { lat: null, lon: null, ts: 0, ground: true };
+    const urls = [`https://globe.adsb.lol/data/traces/${hx.slice(-2)}/trace_full_${hx}.json`];
+    for (let d = 1; d <= 7; d++) { const x = new Date(Date.now() - d * 86400000); urls.push(`https://globe.adsb.lol/globe_history/${x.getUTCFullYear()}/${pad(x.getUTCMonth() + 1)}/${pad(x.getUTCDate())}/traces/${hx.slice(-2)}/trace_full_${hx}.json`); }
+    for (const u of urls) {
+      let t; try { t = await getJSON(u); } catch (e) { continue; }
+      const tr = (t && t.trace) || []; if (!tr.length) continue;
+      const e = tr[tr.length - 1];
+      const ts = Math.round(((t.timestamp || 0) + (+e[0] || 0)) * 1000);
+      if (mark.ts && ts <= mark.ts) break;
+      const alt = e[3] === 'ground' ? 0 : (+e[3] || 0);
+      const na = nearAp(e[1], e[2]);
+      const ground = e[3] === 'ground' || (alt < 3000 && na.d < 25) || (alt < 6000 && na.d < 40);
+      Object.assign(mark, { hex: hx, lat: ground && na.d < 40 ? APS[na.ap][0] : e[1], lon: ground && na.d < 40 ? APS[na.ap][1] : e[2], alt, gs: 0, ts, ground, ap: na.d < 40 ? na.ap : '', since: ts, hist: true });
+      break;
+    }
+    if (mark.lat == null) delete FL[r];
+  }
+  LS.set('fleet', FL);
 }
 // Abflugort aus dem Tagesverlauf (Trace), Ziel aus der Routendatenbank oder dem Sinkflug
 async function enrichFlights() {
@@ -692,7 +723,7 @@ async function enrichFlights() {
 // Zustand je Jet: live in der Luft, am Boden (zuletzt gesehen), unbekannt
 function fleetState(reg) {
   const f = FL[reg];
-  if (!f) return { k: 'none', txt: 'Noch keine Position' };
+  if (!f || f.lat == null) return { k: 'none', txt: 'Noch keine Position' };
   const age = Date.now() - f.ts;
   const live = age < 4 * 60000;
   if (live && !f.ground) {
@@ -766,11 +797,14 @@ function fleetTile() {
   const byAp = {};
   FLEET.filter(r => st[r].k === 'gnd').forEach(r => (byAp[st[r].ap || '–'] = byAp[st[r].ap || '–'] || []).push(r.slice(2)));
   const lost = FLEET.filter(r => st[r].k === 'lost'), none = FLEET.filter(r => st[r].k === 'none');
-  const gnd = Object.keys(byAp).sort((a, b) => (a === 'EDRY' ? -1 : b === 'EDRY' ? 1 : a.localeCompare(b))).map(ap => `<div class="fg-r"><b>${esc(ap)}</b><span>${byAp[ap].join(' · ')}</span></div>`).join('')
-    + (lost.length ? `<div class="fg-r lost"><b>Signal weg</b><span>${lost.map(r => r.slice(2) + (st[r].ap ? ' (' + st[r].ap + ')' : '')).join(' · ')}</span></div>` : '')
-    + (none.length ? `<div class="fg-r none"><b>Unbekannt</b><span>${none.map(r => r.slice(2)).join(' · ')}</span></div>` : '');
-  return `<div class="tile fleet"><div class="fl-mapbox">${fleetMap(380, 110, true)}<div class="fl-head"><div class="t-h">SCA-Flotte</div><div class="fl-cnt">${air.length ? `${air.length} in der Luft` : 'alle am Boden'}</div></div></div>
-    <div class="fl-cards">${cards}${gnd ? `<div class="fg"><div class="fg-h">Am Boden</div>${gnd}</div>` : ''}</div>
+  const gndRows = Object.keys(byAp).sort((a, b) => (a === 'EDRY' ? -1 : b === 'EDRY' ? 1 : a.localeCompare(b))).map(ap => `<div class="fg-r"><b>${esc(ap)}</b><span>${byAp[ap].join(' · ')}</span></div>`).join('');
+  const gnd = (gndRows ? `<div class="fg-h">Am Boden</div>${gndRows}` : '')
+    + (lost.length ? `<div class="fg-h">Signal weg</div><div class="fg-l lost">${lost.map(r => esc(r.slice(2)) + (st[r].ap ? ' <small>bei ' + esc(st[r].ap) + '</small>' : '')).join(' · ')}</div>` : '')
+    + (none.length ? `<div class="fg-h">Noch keine Position</div><div class="fg-l none">${none.map(r => r.slice(2)).join(' · ')}</div>` : '');
+  const nGnd = Object.values(byAp).reduce((a, b) => a + b.length, 0);
+  const cnt = air.length ? `${air.length} in der Luft` : nGnd === FLEET.length ? 'alle am Boden' : nGnd ? `${nGnd} am Boden` : 'warte auf Daten';
+  return `<div class="tile fleet"><div class="fl-mapbox">${fleetMap(380, 110, true)}<div class="fl-head"><div class="t-h">SCA-Flotte</div><div class="fl-cnt">${cnt}</div></div></div>
+    <div class="fl-cards">${cards}${gnd ? `<div class="fg">${gnd}</div>` : ''}</div>
     ${flErr ? `<div class="fl-foot">${esc(flErr)}</div>` : ''}</div>`;
 }
 const PLANE_MINI = `<svg width="16" height="16" viewBox="-14 -14 28 28"><path transform="rotate(90)" d="M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z" fill="#fff"/></svg>`;
