@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+def run = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+
+android {
+    namespace 'de.kunz.madhouse'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'de.kunz.madhouse'
+        minSdk 26
+        targetSdk 34
+        versionCode run
+        versionName "1.0.${run}"
+    }
+
+    // Fester Schlüssel, damit neue Versionen sich über die alte installieren lassen (Anmeldung bleibt)
+    signingConfigs {
+        fixed {
+            storeFile file('keystore/madhouse.jks')
+            storePassword 'madhouse'
+            keyAlias 'madhouse'
+            keyPassword 'madhouse'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.fixed
+        }
+        debug {
+            signingConfig signingConfigs.fixed
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.11.0'
+}
