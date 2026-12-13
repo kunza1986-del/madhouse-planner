@@ -16,6 +16,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 // ---------- Symbole ----------
 const ic = (d, s = 24, w = 2) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const I = {
+  spark: s => ic('<path d="M12 3c.6 4.6 3.4 7.4 9 9-5.6 1.6-8.4 4.4-9 9-.6-4.6-3.4-7.4-9-9 5.6-1.6 8.4-4.4 9-9Z"/>', s),
   eye: s => ic('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>', s),
   heute: s => ic('<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="m9.5 14.5 2 2 3.5-4"/>', s),
   einkauf: s => ic('<path d="M3 4h2.5l2.2 11.2a1.5 1.5 0 0 0 1.5 1.3h8.6a1.5 1.5 0 0 0 1.5-1.2L21 8H6.3"/><circle cx="9.5" cy="20" r="1.3"/><circle cx="17.5" cy="20" r="1.3"/>', s),
@@ -618,6 +619,11 @@ const fmCfg = () => Object.assign({}, FM_DEF, LS.get('fm', {}));
 let flSrc = '', fmErr = '', fmPoll = 0;
 const apAdd = k => { if (k && !APS[k] && typeof AIRPORTS !== 'undefined' && AIRPORTS[k]) APS[k] = AIRPORTS[k].slice(0, 2); return !!(k && APS[k]); };
 function fmHost(u) { try { return new URL(u).host; } catch (e) { return ''; } }
+async function fmGet(path, c) {
+  c = c || fmCfg();
+  if (AND && AND.allowHost) AND.allowHost(fmHost(c.url));
+  return getJSON(c.url.replace(/\/+$/, '') + path, { headers: { Authorization: 'Bearer ' + c.key } });
+}
 async function fmStatus(c) {
   c = c || fmCfg();
   if (AND && AND.allowHost) AND.allowHost(fmHost(c.url));
@@ -643,6 +649,7 @@ async function loadFleet(force) {
     try {
       fmApply(await fmStatus());
       flSrc = 'fm'; fmErr = ''; flErr = '';
+      loadFleetHist();
       if (Date.now() - fmPoll > 15 * 60000) flErr = 'Sammeldienst seit ' + hm(new Date(fmPoll)) + ' ohne neue Daten';
       LS.set('fleet', FL); flBusy = false;
       if (S.hub) renderHub();
@@ -758,6 +765,46 @@ async function enrichFlights() {
   }
 }
 // Zustand je Jet: live in der Luft, am Boden (zuletzt gesehen), unbekannt
+// Ziel schätzen wie im Fleet Monitor: Flughäfen voraus im Kurs (±28°), in Reichweite, gewichtet nach SCA-Flügen
+const SCA_HOT = ['EDRY', 'EDDH', 'EGKB', 'LEPA', 'LFMN', 'LOWW'];
+let FHIST = null, fhTs = 0;
+async function loadFleetHist() {
+  const c = fmCfg();
+  if (!c.key || Date.now() - fhTs < (FHIST ? 6 * 3600000 : 10 * 60000)) return;
+  fhTs = Date.now();
+  try {
+    const r = await fmGet('/api/flights?from=' + (Date.now() - 365 * 86400000));
+    FHIST = (r.flights || []).filter(f => f.dst).map(f => ({ org: f.org || '', dst: f.dst }));
+  } catch (e) { }
+}
+const PD = {};
+function guessDest(f) {
+  if (typeof AIRPORTS === 'undefined' || f.lat == null || !f.gs) return null;
+  const key = [Math.round(f.lat * 20), Math.round(f.lon * 20), Math.round((f.trk || 0) / 5), f.org, FHIST ? FHIST.length : 0].join('|');
+  if (PD[f.hex || ''] && PD[f.hex || ''].key === key) return PD[f.hex || ''].g;
+  const range = Math.max(250, 1750 - (f.flown || 0) / 1.852);
+  const cnt = {}, route = {};
+  for (const h of FHIST || []) { cnt[h.dst] = (cnt[h.dst] || 0) + 1; if (f.org && h.org === f.org) route[h.dst] = (route[h.dst] || 0) + 1; }
+  const out = [];
+  for (const k in AIRPORTS) {
+    const A = AIRPORTS[k], used = cnt[k] || 0;
+    if (!used && A[4] < 3 && !SCA_HOT.includes(k)) continue;
+    const dnm = km(f.lat, f.lon, A[0], A[1]) / 1.852;
+    if (dnm < 25 || dnm > range) continue;
+    const b = bearing(f.lat, f.lon, A[0], A[1]), diff = Math.abs(((b - (f.trk || 0)) + 540) % 360 - 180);
+    if (diff > 28) continue;
+    out.push({ icao: k, score: (used + 4 * (route[k] || 0) + (SCA_HOT.includes(k) ? 2 : 0) + .3) * Math.cos(diff * Math.PI / 180) ** 3 / (1 + dnm / 1500) });
+  }
+  out.sort((a, b) => b.score - a.score);
+  const sum = out.slice(0, 3).reduce((s2, o) => s2 + o.score, 0) || 1;
+  const g = out.length ? { icao: out[0].icao, p: out[0].score / sum } : null;
+  PD[f.hex || ''] = { key, g };
+  return g;
+}
+function bearing(la1, lo1, la2, lo2) {
+  const r = Math.PI / 180, y = Math.sin((lo2 - lo1) * r) * Math.cos(la2 * r), x = Math.cos(la1 * r) * Math.sin(la2 * r) - Math.sin(la1 * r) * Math.cos(la2 * r) * Math.cos((lo2 - lo1) * r);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
 function fleetState(reg) {
   const f = FL[reg];
   if (!f || f.lat == null) return { k: 'none', txt: 'Noch keine Position' };
@@ -765,13 +812,15 @@ function fleetState(reg) {
   const live = age < 4 * 60000;
   if (live && !f.ground) {
     const o = { k: 'air', f, txt: `FL${String(Math.round(f.alt / 100)).padStart(3, '0')} · ${Math.round(f.gs)} kt`, sub: f.cs && f.cs !== reg.replace('-', '') ? f.cs : '', org: f.org, dst: f.dst };
-    if (f.dst && APS[f.dst]) {
-      const rest = km(f.lat, f.lon, APS[f.dst][0], APS[f.dst][1]);
-      const total = f.org && APS[f.org] ? Math.max(rest, km(APS[f.org][0], APS[f.org][1], APS[f.dst][0], APS[f.dst][1])) : 0;
+    if (!f.dst) { const g = guessDest(f); if (g && apAdd(g.icao)) { o.dst = g.icao; o.guess = true; } }
+    if (f.org) apAdd(f.org);
+    if (o.dst && APS[o.dst]) {
+      const rest = km(f.lat, f.lon, APS[o.dst][0], APS[o.dst][1]);
+      const total = f.org && APS[f.org] ? Math.max(rest, km(APS[f.org][0], APS[f.org][1], APS[o.dst][0], APS[o.dst][1])) : 0;
       const flown = total ? Math.max(0, total - rest) : f.flown;
       o.pct = total ? Math.min(.99, Math.max(.01, flown / (flown + rest))) : (f.flown ? Math.min(.99, f.flown / (f.flown + rest)) : null);
       o.eta = f.gs > 60 ? new Date(Date.now() + (rest / (f.gs * 1.852)) * 3600000 + (f.alt > 10000 ? 6 * 60000 : 0)) : null;
-      if (f.eta && f.eta > Date.now()) o.eta = new Date(f.eta);
+      if (f.eta && f.eta > Date.now() && !o.guess) o.eta = new Date(f.eta);
       o.rest = rest;
     }
     else if (f.eta && f.eta > Date.now()) o.eta = new Date(f.eta);
@@ -829,9 +878,10 @@ function fleetTile() {
   const cards = air.map(r => {
     const x = st[r];
     const pc = x.pct != null ? Math.round(x.pct * 100) : null;
-    const route = `<span class="jc-ap">${esc(x.org || '····')}</span><span class="jc-line"><i style="width:${pc != null ? pc : 0}%"></i><em style="left:${pc != null ? pc : 50}%">${PLANE_MINI}</em></span><span class="jc-ap">${esc(x.dst || '····')}</span>`;
-    const info = [x.txt, x.eta ? 'an ' + hm(x.eta) : (x.f.dep ? 'seit ' + dur(Date.now() - x.f.dep) : '')].filter(Boolean).join(' · ');
-    return `<div class="jc air"><div class="jc-top"><b class="jc-reg">${r}</b>${pc != null ? `<span class="jc-pc">${pc} %</span>` : ''}</div><div class="jc-route">${route}</div><div class="jc-info">${esc(info)}${x.f.dstSrc === 'sink' ? ' · Ziel geschätzt' : ''}</div></div>`;
+    const route = `<span class="jc-ap">${esc(x.org || '····')}</span><span class="jc-line"><i style="width:${pc != null ? pc : 0}%"></i><em style="left:${pc != null ? pc : 50}%">${PLANE_MINI}</em></span><span class="jc-ap ${x.guess ? 'gs' : ''}">${esc(x.dst || '····')}${x.guess ? '?' : ''}</span>`;
+    const info = [x.txt, x.eta ? (x.guess ? 'etwa ' : 'an ') + hm(x.eta) : (x.f.dep ? 'seit ' + dur(Date.now() - x.f.dep) : '')].filter(Boolean).join(' · ');
+    const cities = x.org || x.dst ? `<div class="jc-cities"><span>${esc(x.org ? skyCity(x.org) : 'Start unbekannt')}</span><span class="${x.guess || x.f.dstSrc === 'sink' ? 'gs' : ''}">${x.dst ? (x.guess || x.f.dstSrc === 'sink' ? 'vermutlich ' : '') + esc(skyCity(x.dst)) : 'Ziel unbekannt'}</span></div>` : '';
+    return `<div class="jc air"><div class="jc-top"><b class="jc-reg">${r}</b>${pc != null ? `<span class="jc-pc">${x.guess ? '~' : ''}${pc} %</span>` : ''}</div><div class="jc-route">${route}</div>${cities}<div class="jc-info">${esc(info)}</div></div>`;
   }).join('');
   const byAp = {};
   FLEET.filter(r => st[r].k === 'gnd').forEach(r => (byAp[st[r].ap || '–'] = byAp[st[r].ap || '–'] || []).push(r.slice(2)));
@@ -1354,7 +1404,7 @@ function renderHub() {
   <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : esc(dayLong(t0))}</div></div>
       <div class="t-ring">${ring(pct, 64, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
     <div class="t-list">${tl}</div>
-    <div class="t-add">${canListen() ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button><button class="pill" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div></div>
+    <div class="t-add">${canListen() ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill" id="hubGem" aria-label="Gemini öffnen">${I.spark(20)}<span>Gemini</span></button><button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button><button class="pill" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div></div>
   <div class="tile cw ${w ? 'wx-' + (w.day ? wxKind(w.code) : 'night') : 'wx-cloud'}">
     <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div></div>
       ${w ? `<div class="cw-now">${wxIcon(w.code, w.day, 58)}<div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${deg(w.max)} / ${deg(w.min)}</div></div></div>` : ''}</div>
@@ -1830,6 +1880,7 @@ document.addEventListener('click', e => {
   if (t.closest('#hubAdd')) return openAdd('');
   if (t.closest('#hubMic')) return listen('hub');
   if (t.closest('#hubGear')) return openSettings();
+  if (t.closest('#hubGem')) { vib(10); if (!(AND && AND.openGemini && AND.openGemini())) window.open('https://gemini.google.com/app', '_blank', 'noopener'); return; }
   const sk = t.closest('[data-sky]'); if (sk) { SKY.sel = sk.dataset.sky; SKY.selTs = Date.now(); vib(10); const f = skyFocus(); paintSky(); if (f) skyRoute(f).then(paintSky); return; }
   const tq = t.closest('[data-tmq]'); if (tq) return addTimer(+tq.dataset.tmq * 60, tq.dataset.tmq === '1' ? '1 Minute' : tq.dataset.tmq + ' Minuten');
   if (t.closest('[data-tmc]')) return openTimer();

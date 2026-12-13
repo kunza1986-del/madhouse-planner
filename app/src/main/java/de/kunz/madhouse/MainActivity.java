@@ -161,6 +161,18 @@ public class MainActivity extends Activity {
             getSharedPreferences("madhouse", MODE_PRIVATE).edit().putInt("weckH", stunde).putInt("weckM", minute).apply();
         }
 
+        // Gemini-App öffnen (nutzt das Google-Konto des Geräts); sonst Gemini im Browser
+        @JavascriptInterface
+        public boolean openGemini() {
+            try {
+                Intent i = getPackageManager().getLaunchIntentForPackage("com.google.android.apps.bard");
+                if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app"));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return true;
+            } catch (Exception e) { return false; }
+        }
+
         @JavascriptInterface
         public void vibrate(int ms) {
             try {

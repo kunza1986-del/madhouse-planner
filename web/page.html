@@ -320,6 +320,8 @@ body.hub .screen{display:none!important}
 #hub .t-add{display:flex;gap:10px;padding-top:10px}
 #hub .t-add .pill{min-height:56px;font-size:18px;flex:1;display:flex;align-items:center;justify-content:center;gap:8px;border-radius:14px}
 #hub .t-add #hubMic{flex:0 0 72px}
+#hub .t-add #hubGem{flex:0 0 auto;padding:0 16px;color:var(--brand);font-weight:600;gap:7px}
+#hub .t-add #hubGem svg{fill:currentColor;stroke:none}
 #hub .muell{grid-area:muell;padding:16px 18px}
 #hub .muell.alert{background:linear-gradient(160deg,#FFF8E6 0%,#FBEBC1 100%);border-color:#EED79A;color:#3A3020}
 #hub .muell.alert .t-h,#hub .muell.alert .m-what{color:#7A6730}
@@ -627,6 +629,12 @@ body.hub #hub{grid-template-columns:1.22fr 1fr 1fr;grid-template-rows:minmax(0,.
 @media (prefers-reduced-motion:reduce){#hub .sk-sweep,#hub .sk-look{animation:none}}
 @media (max-width:899px){body.hub #hub{grid-template-columns:1fr 1fr;grid-template-rows:auto;grid-template-areas:"cw cw" "today today" "muell muell" "cal timer" "fleet fleet" "sky sky"}
   #hub .cal,#hub .timer{min-height:300px}#hub .sky{height:auto}#hub .sk-body{height:300px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}#hub .fleet{height:70vh}}
+#hub .jc-cities{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;color:#9FB4D3;margin-top:3px;min-width:0}
+#hub .jc-cities span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#hub .jc-cities span:last-child{text-align:right;color:#E6EDF6;font-weight:600}
+#hub .jc-cities .gs{color:#F0C566!important;font-weight:600}
+#hub .jc-ap.gs{color:#F0C566}
+@media (min-width:900px) and (max-width:1180px),(min-width:900px) and (max-height:720px){#hub .t-add #hubGem span{display:none}#hub .t-add #hubGem{flex:0 0 56px;padding:0}}
 </style>
 </head>
 <body>
