@@ -1,0 +1,154 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "madhouse planer",
+      "intents": [
+        { "name": "AMAZON.CancelIntent", "samples": [] },
+        { "name": "AMAZON.HelpIntent", "samples": [] },
+        { "name": "AMAZON.StopIntent", "samples": [] },
+        { "name": "AMAZON.NavigateHomeIntent", "samples": [] },
+        { "name": "AMAZON.NoIntent", "samples": [] },
+        { "name": "AMAZON.YesIntent", "samples": [] },
+        { "name": "AMAZON.FallbackIntent", "samples": [] },
+        {
+          "name": "EinkaufHinzufuegenIntent",
+          "slots": [{ "name": "artikel", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "setz {artikel} auf die einkaufsliste",
+            "setze {artikel} auf die einkaufsliste",
+            "setz {artikel} auf die liste",
+            "schreib {artikel} auf die einkaufsliste",
+            "schreib {artikel} auf die liste",
+            "pack {artikel} auf die einkaufsliste",
+            "füge {artikel} zur einkaufsliste hinzu",
+            "füg {artikel} zur einkaufsliste hinzu",
+            "wir brauchen {artikel}",
+            "wir brauchen noch {artikel}",
+            "uns fehlt {artikel}",
+            "einkaufen {artikel}",
+            "auf die einkaufsliste {artikel}",
+            "einkaufsliste {artikel}"
+          ]
+        },
+        {
+          "name": "EinkaufVorlesenIntent",
+          "slots": [],
+          "samples": [
+            "was steht auf der einkaufsliste",
+            "was steht auf der liste",
+            "lies die einkaufsliste vor",
+            "lies mir die einkaufsliste vor",
+            "was müssen wir einkaufen",
+            "was brauchen wir",
+            "was fehlt noch",
+            "einkaufsliste vorlesen",
+            "die einkaufsliste"
+          ]
+        },
+        {
+          "name": "EinkaufErledigtIntent",
+          "slots": [{ "name": "artikel", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "streich {artikel} von der einkaufsliste",
+            "streiche {artikel} von der liste",
+            "lösch {artikel} von der einkaufsliste",
+            "nimm {artikel} von der liste",
+            "hak {artikel} ab",
+            "{artikel} ist gekauft",
+            "{artikel} haben wir"
+          ]
+        },
+        {
+          "name": "MuellIntent",
+          "slots": [{ "name": "datum", "type": "AMAZON.DATE" }],
+          "samples": [
+            "welche tonne muss raus",
+            "welche mülltonne muss raus",
+            "welche tonnen müssen raus",
+            "muss eine tonne raus",
+            "muss {datum} eine tonne raus",
+            "welche tonne kommt {datum}",
+            "was wird {datum} abgeholt",
+            "welcher müll wird {datum} abgeholt",
+            "welcher müll wird abgeholt",
+            "wann ist die nächste müllabfuhr",
+            "wann kommt die müllabfuhr",
+            "wann kommt der müll",
+            "müllabfuhr",
+            "müll"
+          ]
+        },
+        {
+          "name": "MuellErledigtIntent",
+          "slots": [],
+          "samples": [
+            "die tonne ist draußen",
+            "die tonnen sind draußen",
+            "die tonne ist raus",
+            "die tonnen sind raus",
+            "tonne ist rausgestellt",
+            "tonnen sind rausgestellt",
+            "ich habe die tonne rausgestellt",
+            "ich hab die tonnen rausgestellt",
+            "müll ist draußen"
+          ]
+        },
+        {
+          "name": "WaescheIntent",
+          "slots": [
+            { "name": "geraet", "type": "GERAET" },
+            { "name": "dauer", "type": "AMAZON.DURATION" }
+          ],
+          "samples": [
+            "die {geraet} läuft {dauer}",
+            "der {geraet} läuft {dauer}",
+            "{geraet} läuft {dauer}",
+            "die {geraet} läuft noch {dauer}",
+            "der {geraet} läuft noch {dauer}",
+            "die {geraet} ist in {dauer} fertig",
+            "der {geraet} ist in {dauer} fertig",
+            "{geraet} ist in {dauer} fertig",
+            "ich habe die {geraet} angemacht",
+            "ich habe den {geraet} angemacht",
+            "die {geraet} läuft"
+          ]
+        },
+        {
+          "name": "AufgabeHinzufuegenIntent",
+          "slots": [{ "name": "aufgabe", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "neue aufgabe {aufgabe}",
+            "aufgabe {aufgabe}",
+            "notiere {aufgabe}",
+            "notier {aufgabe}",
+            "schreib auf {aufgabe}",
+            "wir müssen noch {aufgabe}",
+            "nicht vergessen {aufgabe}"
+          ]
+        },
+        {
+          "name": "HeuteIntent",
+          "slots": [],
+          "samples": [
+            "was steht heute an",
+            "was ist heute zu tun",
+            "was liegt heute an",
+            "was gibt es heute",
+            "tagesüberblick",
+            "überblick",
+            "wie sieht der tag aus"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "GERAET",
+          "values": [
+            { "id": "waschmaschine", "name": { "value": "waschmaschine", "synonyms": ["maschine", "wäsche", "waschgang", "wäschemaschine"] } },
+            { "id": "trockner", "name": { "value": "trockner", "synonyms": ["wäschetrockner", "trockenmaschine"] } }
+          ]
+        }
+      ]
+    }
+  }
+}

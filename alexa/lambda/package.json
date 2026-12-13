@@ -1,0 +1,11 @@
+{
+  "name": "madhouse-planer-alexa",
+  "version": "1.0.0",
+  "description": "Alexa-Skill fuer den Madhouse Planner (Einkauf, Muell, Waesche, Aufgaben) auf Basis von Todoist",
+  "main": "index.js",
+  "private": true,
+  "dependencies": {
+    "ask-sdk-core": "^2.14.0",
+    "ask-sdk-model": "^1.86.0"
+  }
+}

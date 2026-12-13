@@ -6,3 +6,5 @@ local.properties
 .idea/
 *.iml
 app/src/main/assets/www/
+alexa/lambda/node_modules/
+alexa/out/

@@ -1,0 +1,24 @@
+{
+  "manifest": {
+    "publishingInformation": {
+      "locales": {
+        "de-DE": {
+          "name": "Madhouse Planer",
+          "summary": "Einkauf, Müll, Wäsche und Aufgaben für den Familienhaushalt",
+          "description": "Privater Haushalts-Skill der Familie Kunz auf Basis von Todoist.",
+          "examplePhrases": [
+            "Alexa, öffne Madhouse Planer",
+            "Alexa, sag Madhouse Planer, setz Milch auf die Einkaufsliste",
+            "Alexa, frag Madhouse Planer, welche Tonne muss raus"
+          ],
+          "keywords": ["haushalt", "einkauf", "müll"]
+        }
+      },
+      "isAvailableWorldwide": false,
+      "distributionCountries": ["DE"],
+      "category": "ORGANIZERS_AND_ASSISTANTS"
+    },
+    "apis": { "custom": {} },
+    "manifestVersion": "1.0"
+  }
+}
