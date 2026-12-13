@@ -16,6 +16,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 // ---------- Symbole ----------
 const ic = (d, s = 24, w = 2) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const I = {
+  eye: s => ic('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>', s),
   heute: s => ic('<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="m9.5 14.5 2 2 3.5-4"/>', s),
   einkauf: s => ic('<path d="M3 4h2.5l2.2 11.2a1.5 1.5 0 0 0 1.5 1.3h8.6a1.5 1.5 0 0 0 1.5-1.2L21 8H6.3"/><circle cx="9.5" cy="20" r="1.3"/><circle cx="17.5" cy="20" r="1.3"/>', s),
   haushalt: s => ic('<path d="M15.5 3 10 10.5"/><path d="M6.5 10.5h7l1.5 9.5h-10z"/><path d="M8.7 14.5 8.3 20M11.5 14.5V20"/>', s),
@@ -848,6 +849,190 @@ function fleetTile() {
 const PLANE_MINI = `<svg width="16" height="16" viewBox="-14 -14 28 28"><path transform="rotate(90)" d="M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z" fill="#fff"/></svg>`;
 const dur = ms => { const m = Math.round(ms / 60000); return m >= 60 ? Math.floor(m / 60) + ':' + pad(m % 60) + ' h' : m + ' min'; };
 
+// ---------- Über uns: Flugzeuge über dem Haus (adsb.lol, Umkreis 15 NM ≈ 28 km um den Wetter-Ort) ----------
+const SKY_R = 15, SKY_KM = SKY_R * 1.852;
+let SKY = LS.get('sky', { ac: [], ts: 0 }); SKY.err = ''; SKY.busy = false; SKY.try = 0; SKY.sel = ''; SKY.selTs = 0; SKY.rt = {}; SKY.trail = {};
+// ICAO-Rufzeichen-Präfix → Betreiber (häufig über dem Saarland)
+const AIRL = { DLH: 'Lufthansa', CLH: 'Lufthansa CityLine', LHX: 'Lufthansa City', GEC: 'Lufthansa Cargo', BOX: 'AeroLogic', DLA: 'Air Dolomiti', EWG: 'Eurowings', EWE: 'Eurowings Europe', OCN: 'Discover', CFG: 'Condor', TUI: 'TUIfly', TFL: 'TUI', BCS: 'DHL', DHK: 'DHL', DHX: 'DHL', SXS: 'SunExpress', MBU: 'Marabu', RYR: 'Ryanair', RUK: 'Ryanair', MAY: 'Malta Air', LDM: 'Lauda', EZY: 'easyJet', EJU: 'easyJet', EZS: 'easyJet', WZZ: 'Wizz Air', WMT: 'Wizz Air', BAW: 'British Airways', SHT: 'British Airways', VIR: 'Virgin Atlantic', AFR: 'Air France', HOP: 'Air France Hop', TVF: 'Transavia', TRA: 'Transavia', KLM: 'KLM', SWR: 'Swiss', EDW: 'Edelweiss', AUA: 'Austrian', BEL: 'Brussels Airlines', LGL: 'Luxair', CLX: 'Cargolux', IBE: 'Iberia', IBS: 'Iberia Express', VLG: 'Vueling', AEA: 'Air Europa', TAP: 'TAP Air Portugal', ITY: 'ITA Airways', AEE: 'Aegean', THY: 'Turkish Airlines', PGT: 'Pegasus', SAS: 'SAS', NOZ: 'Norwegian', NSZ: 'Norwegian', FIN: 'Finnair', ICE: 'Icelandair', LOT: 'LOT', CSA: 'Czech Airlines', TVS: 'Smartwings', BTI: 'airBaltic', ROT: 'Tarom', ASL: 'Air Serbia', CTN: 'Croatia Airlines', ELY: 'El Al', MSR: 'Egyptair', RAM: 'Royal Air Maroc', UAE: 'Emirates', QTR: 'Qatar Airways', ETD: 'Etihad', SVA: 'Saudia', GFA: 'Gulf Air', OMA: 'Oman Air', UAL: 'United', DAL: 'Delta', AAL: 'American', ACA: 'Air Canada', FDX: 'FedEx', UPS: 'UPS', ABR: 'ASL Airlines', SIA: 'Singapore Airlines', CPA: 'Cathay Pacific', CCA: 'Air China', CES: 'China Eastern', CSN: 'China Southern', KAL: 'Korean Air', AIC: 'Air India', ETH: 'Ethiopian', NJE: 'NetJets', JFA: 'Jet Fly', VJT: 'VistaJet', GAC: 'GlobeAir', RCH: 'US Air Force', SAM: 'US Air Force', CNV: 'US Navy', PAT: 'US Army', GAF: 'Luftwaffe', DCN: 'Flugbereitschaft', NATO: 'NATO', FAF: 'Französische Luftwaffe', BAF: 'Belgische Luftwaffe', NAF: 'Niederl. Luftwaffe', RRR: 'Royal Air Force', IAM: 'Ital. Luftwaffe', CHX: 'ADAC Luftrettung', DRF: 'DRF Luftrettung', SKQ: 'Silver Cloud Air' };
+// ICAO-Typcode → Name
+const TYPN = { A19N: 'Airbus A319neo', A319: 'Airbus A319', A320: 'Airbus A320', A20N: 'Airbus A320neo', A321: 'Airbus A321', A21N: 'Airbus A321neo', A318: 'Airbus A318', A332: 'Airbus A330-200', A333: 'Airbus A330-300', A338: 'Airbus A330-800', A339: 'Airbus A330-900', A343: 'Airbus A340-300', A346: 'Airbus A340-600', A359: 'Airbus A350-900', A35K: 'Airbus A350-1000', A388: 'Airbus A380', BCS1: 'Airbus A220-100', BCS3: 'Airbus A220-300', A400: 'Airbus A400M', A306: 'Airbus A300', A310: 'Airbus A310', MRTT: 'Airbus A330 MRTT',
+  B734: 'Boeing 737-400', B737: 'Boeing 737-700', B738: 'Boeing 737-800', B739: 'Boeing 737-900', B37M: 'Boeing 737 MAX 7', B38M: 'Boeing 737 MAX 8', B39M: 'Boeing 737 MAX 9', B752: 'Boeing 757', B763: 'Boeing 767', B764: 'Boeing 767-400', B772: 'Boeing 777-200', B77L: 'Boeing 777-200LR', B77W: 'Boeing 777-300ER', B778: 'Boeing 777-8', B779: 'Boeing 777-9', B788: 'Boeing 787-8', B789: 'Boeing 787-9', B78X: 'Boeing 787-10', B744: 'Boeing 747-400', B748: 'Boeing 747-8', B74F: 'Boeing 747 Frachter',
+  E170: 'Embraer 170', E75L: 'Embraer 175', E190: 'Embraer 190', E195: 'Embraer 195', E290: 'Embraer E190-E2', E295: 'Embraer E195-E2', CRJ7: 'Bombardier CRJ700', CRJ9: 'Bombardier CRJ900', CRJX: 'Bombardier CRJ1000', DH8D: 'Dash 8-400', AT72: 'ATR 72', AT75: 'ATR 72-500', AT76: 'ATR 72-600', AT45: 'ATR 42', SF34: 'Saab 340',
+  C56X: 'Citation XLS', C560: 'Citation V', C25A: 'Citation CJ2', C25B: 'Citation CJ3', C25C: 'Citation CJ4', C525: 'Citation CJ', C68A: 'Citation Latitude', C700: 'Citation Longitude', C750: 'Citation X', E55P: 'Phenom 300', E50P: 'Phenom 100', E545: 'Praetor 500', E550: 'Praetor 600', LJ45: 'Learjet 45', LJ75: 'Learjet 75', PC24: 'Pilatus PC-24', PC12: 'Pilatus PC-12', CL30: 'Challenger 300', CL35: 'Challenger 350', CL60: 'Challenger 600', GL5T: 'Global 5000', GLEX: 'Global Express', GL7T: 'Global 7500', GLF4: 'Gulfstream G450', GLF5: 'Gulfstream G550', GLF6: 'Gulfstream G650', G280: 'Gulfstream G280', F2TH: 'Falcon 2000', FA7X: 'Falcon 7X', FA8X: 'Falcon 8X', F900: 'Falcon 900', H25B: 'Hawker 800', BE20: 'King Air 200', B350: 'King Air 350', TBM9: 'TBM 900', P46T: 'Piper Meridian', C172: 'Cessna 172', C182: 'Cessna 182', SR22: 'Cirrus SR22', DA42: 'Diamond DA42', DA40: 'Diamond DA40', P28A: 'Piper Cherokee',
+  C17: 'C-17 Globemaster', C130: 'C-130 Hercules', C30J: 'C-130J Hercules', K35R: 'KC-135 Tanker', KC46: 'KC-46 Pegasus', E3TF: 'AWACS', E3CF: 'AWACS', C5M: 'C-5 Galaxy', C2: 'C-2', P8: 'P-8 Poseidon', EUFI: 'Eurofighter', F16: 'F-16', F35: 'F-35', C295: 'Airbus C295', CN35: 'CASA 235', H64: 'AH-64 Apache', H60: 'Black Hawk', UH60: 'Black Hawk', EC35: 'Airbus H135', EC45: 'Airbus H145', H145: 'Airbus H145', EC30: 'Airbus H130', EC55: 'Airbus H155', A139: 'AW139', A169: 'AW169', R44: 'Robinson R44', NH90: 'NH90', CH47: 'Chinook' };
+// Flughafen → deutscher Ortsname (sonst Ortsname aus der Flughafenliste)
+const CITY = { EDDF: 'Frankfurt', EDDM: 'München', EDDB: 'Berlin', EDDS: 'Stuttgart', EDDN: 'Nürnberg', EDDR: 'Saarbrücken', EDFH: 'Hahn', EDDP: 'Leipzig', ETAR: 'Ramstein', ETAD: 'Spangdahlem', EDRZ: 'Zweibrücken', EDRY: 'Speyer', ELLX: 'Luxemburg', EBBR: 'Brüssel', EHAM: 'Amsterdam',
+  LEPA: 'Mallorca', LEIB: 'Ibiza', LEMH: 'Menorca', GCTS: 'Teneriffa', GCXO: 'Teneriffa', GCLP: 'Gran Canaria', GCRR: 'Lanzarote', GCFV: 'Fuerteventura', GCLA: 'La Palma', LPMA: 'Madeira', LPFR: 'Faro', LPPT: 'Lissabon', LPPR: 'Porto', LEMD: 'Madrid', LEBL: 'Barcelona', LEMG: 'Málaga', LEAL: 'Alicante', LEZL: 'Sevilla', LEVC: 'Valencia', LEGE: 'Girona', LERS: 'Reus',
+  LIML: 'Mailand', LIMC: 'Mailand', LIME: 'Bergamo', LIRF: 'Rom', LIRA: 'Rom', LIPZ: 'Venedig', LIRN: 'Neapel', LIRQ: 'Florenz', LICC: 'Catania', LICJ: 'Palermo', LIEO: 'Olbia', LIEE: 'Cagliari', LIBD: 'Bari', LIRP: 'Pisa',
+  LGAV: 'Athen', LGIR: 'Kreta', LGSA: 'Kreta', LGRP: 'Rhodos', LGKR: 'Korfu', LGKO: 'Kos', LGTS: 'Thessaloniki', LGZA: 'Zakynthos', LGSR: 'Santorin', LGMK: 'Mykonos', LCLK: 'Zypern', LCPH: 'Paphos', LMML: 'Malta', LDSP: 'Split', LDDU: 'Dubrovnik', LDZA: 'Zagreb', LJLJ: 'Ljubljana',
+  LTAI: 'Antalya', LTBJ: 'Izmir', LTFE: 'Bodrum', LTBS: 'Dalaman', LTFM: 'Istanbul', LTFJ: 'Istanbul', HEGN: 'Hurghada', HESH: 'Scharm el-Scheich', HEMA: 'Marsa Alam', HECA: 'Kairo', HELX: 'Luxor', GMMX: 'Marrakesch', GMAD: 'Agadir', DTTA: 'Tunis', DTNH: 'Tunesien', DTTJ: 'Djerba', LLBG: 'Tel Aviv', OJAI: 'Amman',
+  LFPG: 'Paris', LFPO: 'Paris', LFPB: 'Paris', LFMN: 'Nizza', LFML: 'Marseille', LFLL: 'Lyon', LFSB: 'Basel', LFST: 'Straßburg', LFBD: 'Bordeaux', LFBO: 'Toulouse', LFKJ: 'Korsika', LSZH: 'Zürich', LSGG: 'Genf', LOWW: 'Wien', LOWS: 'Salzburg', LOWI: 'Innsbruck', LKPR: 'Prag', EPWA: 'Warschau', EPKK: 'Krakau', LHBP: 'Budapest', LROP: 'Bukarest', LBSF: 'Sofia', LBBG: 'Burgas', LBWN: 'Varna', LWSK: 'Skopje', LYBE: 'Belgrad',
+  EGLL: 'London', EGKK: 'London', EGSS: 'London', EGGW: 'London', EGLC: 'London', EGKB: 'London', EGCC: 'Manchester', EGPH: 'Edinburgh', EIDW: 'Dublin', EKCH: 'Kopenhagen', ESSA: 'Stockholm', ENGM: 'Oslo', EFHK: 'Helsinki', BIKF: 'Reykjavík', UUEE: 'Moskau',
+  OMDB: 'Dubai', OMDW: 'Dubai', OMAA: 'Abu Dhabi', OTHH: 'Doha', OEJN: 'Dschidda', OERK: 'Riad', OBBI: 'Bahrain', OOMS: 'Maskat', VIDP: 'Delhi', VABB: 'Mumbai', VTBS: 'Bangkok', WSSS: 'Singapur', VHHH: 'Hongkong', ZBAA: 'Peking', ZSPD: 'Shanghai', RJTT: 'Tokio', RJAA: 'Tokio', RKSI: 'Seoul', FAOR: 'Johannesburg', HKJK: 'Nairobi', HAAB: 'Addis Abeba',
+  KJFK: 'New York', KEWR: 'New York', KORD: 'Chicago', KIAD: 'Washington', KATL: 'Atlanta', KBOS: 'Boston', KMIA: 'Miami', KLAX: 'Los Angeles', KSFO: 'San Francisco', KDFW: 'Dallas', KIAH: 'Houston', KDEN: 'Denver', KDOV: 'Dover', KCHS: 'Charleston', KMCO: 'Orlando', CYYZ: 'Toronto', CYUL: 'Montreal', MMUN: 'Cancún', MDPC: 'Punta Cana', TNCM: 'St. Maarten' };
+const SKY_EN = { Munich: 'München', Rome: 'Rom', Lisbon: 'Lissabon', Vienna: 'Wien', Zurich: 'Zürich', Prague: 'Prag', Warsaw: 'Warschau', Copenhagen: 'Kopenhagen', Cairo: 'Kairo', Rhodes: 'Rhodos', Venezia: 'Venedig', Napoli: 'Neapel', Moscow: 'Moskau', Brussels: 'Brüssel', Athens: 'Athen', Nice: 'Nizza', Milan: 'Mailand', Seville: 'Sevilla', Florence: 'Florenz', Belgrade: 'Belgrad', Bucharest: 'Bukarest', Geneva: 'Genf', Cologne: 'Köln', Nuremberg: 'Nürnberg', Tenerife: 'Teneriffa', 'Frankfurt am Main': 'Frankfurt' };
+function skyCity(icao, loc) {
+  if (!icao) return '';
+  if (CITY[icao]) return CITY[icao];
+  const a = typeof AIRPORTS !== 'undefined' && AIRPORTS[icao];
+  const n = (a && a[2]) || loc || '';
+  return SKY_EN[n] || n.replace(/ (Island|International|Airport)$/i, '') || icao;
+}
+const SCA_HEX = new Set(Object.values(FLEET_HEX));
+function skyWho(a) {
+  const cs = a.cs || '', pre = cs.slice(0, 3), num = /^[A-Z]{3}\d/.test(cs);
+  if (SCA_HEX.has(a.hex) || FLEET.includes(a.reg)) return { op: 'Silver Cloud Air', sca: true };
+  if (/^NATO/.test(cs)) return { op: 'NATO', mil: true };
+  if (num && AIRL[pre]) return { op: AIRL[pre], mil: !!a.mil || ['RCH', 'SAM', 'CNV', 'PAT', 'GAF', 'FAF', 'BAF', 'NAF', 'RRR', 'IAM'].includes(pre) };
+  return { op: a.mil ? 'Militär' : (cs && !num ? cs : (a.reg || cs || 'Unbekannt')), mil: !!a.mil };
+}
+const skyType = a => TYPN[a.type] || a.type || '';
+const skyTypeS = a => (TYPN[a.type] || a.type || '').replace(/^(Airbus|Boeing|Bombardier|Embraer|Gulfstream|Pilatus) /, '');
+const skyHeli = a => a.cat === 'A7' || /^(H|EC|A1[0-9]|R44|NH90|CH47|UH)/.test(a.type) && !/^H25/.test(a.type);
+const DIR8 = ['nördlich', 'nordöstlich', 'östlich', 'südöstlich', 'südlich', 'südwestlich', 'westlich', 'nordwestlich'];
+const DIR8N = ['Nord', 'Nordost', 'Ost', 'Südost', 'Süd', 'Südwest', 'West', 'Nordwest'];
+const dirIdx = brg => Math.round(((brg % 360) + 360) % 360 / 45) % 8;
+const skyLook = x => x.km <= 6 && x.altM <= 12500 && x.elev >= 20;
+const skyDist = x => x.km < 1 ? 'direkt über euch' : `${x.km < 10 ? x.km.toFixed(1).replace('.', ',') : Math.round(x.km)} km ${DIR8[dirIdx(x.brg)]}` + (skyLook(x) ? (x.elev > 65 ? ', fast senkrecht' : x.elev > 40 ? ', hoch am Himmel' : ', halbhoch') : '');
+const fmtInt = n => Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+function skyHome() { const w = wxLoc(); return [+w.lat, +w.lon]; }
+// Position jetzt (Koppelnavigation ab letzter Meldung, höchstens 45 s)
+function skyPos(a, t) {
+  const dt = Math.min(45, Math.max(0, ((t || Date.now()) - a.ts) / 1000));
+  const d = a.gs * 1.852 / 3600 * dt, r = a.trk * Math.PI / 180;
+  return [a.lat + d * Math.cos(r) / 111.2, a.lon + d * Math.sin(r) / (111.2 * Math.cos(a.lat * Math.PI / 180))];
+}
+function skyRel(a, t) {
+  const [hl, ho] = skyHome(), [la, lo] = skyPos(a, t);
+  const n = (la - hl) * 111.2, e = (lo - ho) * 111.2 * Math.cos(hl * Math.PI / 180);
+  const km_ = Math.hypot(n, e), brg = (Math.atan2(e, n) * 180 / Math.PI + 360) % 360;
+  const altM = a.alt * .3048, elev = Math.atan2(altM, km_ * 1000) * 180 / Math.PI;
+  return { n, e, km: km_, brg, altM, elev };
+}
+async function loadSky(force) {
+  if (SKY.busy || (!force && Date.now() - SKY.try < (SKY.err ? 30000 : 15000)) || document.hidden || nightDark) return;
+  SKY.busy = true; SKY.try = Date.now();
+  const [la, lo] = skyHome();
+  try {
+    const j = await getJSON(`https://api.adsb.lol/v2/point/${la.toFixed(4)}/${lo.toFixed(4)}/${SKY_R}`);
+    const t = Date.now();
+    SKY.ac = (j.ac || []).filter(a => a.lat != null && a.alt_baro !== 'ground' && (+a.alt_baro || +a.alt_geom || 0) > 250 && (+a.seen_pos || 0) < 60).map(a => ({
+      hex: String(a.hex || '').toLowerCase(), cs: String(a.flight || '').trim().toUpperCase(), reg: String(a.r || '').toUpperCase(), type: String(a.t || '').toUpperCase(), cat: String(a.category || ''), mil: !!((+a.dbFlags || 0) & 1),
+      lat: +a.lat, lon: +a.lon, alt: +a.alt_baro || +a.alt_geom || 0, gs: +a.gs || 0, trk: +(a.track ?? a.true_heading ?? 0) || 0, vr: +(a.baro_rate ?? a.geom_rate ?? 0) || 0, sq: String(a.squawk || ''), ts: t - 1000 * (+a.seen_pos || 0) }));
+    for (const a of SKY.ac) SKY.trail[a.hex] = (SKY.trail[a.hex] || []).concat([[a.lat, a.lon]]).slice(-10);
+    for (const h in SKY.trail) if (!SKY.ac.some(a => a.hex === h)) delete SKY.trail[h];
+    SKY.ts = t; SKY.err = '';
+    LS.set('sky', { ac: SKY.ac, ts: SKY.ts });
+  } catch (e) { SKY.err = 'Flugdaten gerade nicht erreichbar'; }
+  SKY.busy = false;
+  const f = skyFocus(); if (f) await skyRoute(f);
+  paintSky();
+}
+// Ziel und Herkunft aus der Routendatenbank von adsb.lol (je Rufzeichen 30 min gemerkt)
+async function skyRoute(a) {
+  if (!a.cs || !/^[A-Z]{3}\d/.test(a.cs)) return;
+  const c = SKY.rt[a.cs]; if (c && Date.now() - c.ts < 30 * 60000) return;
+  SKY.rt[a.cs] = { ts: Date.now() };
+  try {
+    const res = await getJSON('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planes: [{ callsign: a.cs, lat: a.lat, lng: a.lon }] }) });
+    const r = Array.isArray(res) ? res[0] : null;
+    if (r && r.plausible && r.airport_codes && r.airport_codes !== 'unknown') {
+      const codes = String(r.airport_codes).split('-'), aps = r._airports || [];
+      const loc = k => (aps.find(x => x.icao === k) || {}).location || '';
+      SKY.rt[a.cs] = { ts: Date.now(), org: codes[0], dst: codes[codes.length - 1], orgN: skyCity(codes[0], loc(codes[0])), dstN: skyCity(codes[codes.length - 1], loc(codes[codes.length - 1])) };
+    }
+  } catch (e) { }
+}
+function skyList(t) {
+  if (!SKY.ts || Date.now() - SKY.ts > 3 * 60000) return [];
+  return SKY.ac.map(a => Object.assign({ a }, skyRel(a, t))).filter(x => x.km <= SKY_KM * 1.05).sort((x, y) => x.km - y.km);
+}
+function skyFocus() {
+  const L = skyList();
+  if (SKY.sel && Date.now() - SKY.selTs < 3 * 60000) { const s = L.find(x => x.a.hex === SKY.sel); if (s) return s.a; }
+  SKY.sel = '';
+  return L.length ? L[0].a : null;
+}
+const PLANE_D = 'M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z';
+const HELI_D = 'M-1.6-6 C-1.6-8.5 1.6-8.5 1.6-6 V3 L1 12 H3 V13.5 H-3 V12 H-1 L-1.6 3 Z M-11-1.2 H11 V1.2 H-11 Z';
+function skyIcon(a, sel) {
+  const big = /^A[45]$/.test(a.cat) ? 1.25 : /^A[12]$/.test(a.cat) ? .85 : 1;
+  return `<path d="${skyHeli(a) ? HELI_D : PLANE_D}" transform="rotate(${Math.round(a.trk)}) scale(${(sel ? 1.25 : .9) * big})" class="${sel ? 'sk-pf' : 'sk-po'}"/>`;
+}
+function skyPlanes(t, focus) {
+  const R = 92 / SKY_KM;
+  let s = '';
+  for (const x of skyList(t)) {
+    const sel = focus && x.a.hex === focus.hex;
+    const tr = sel && SKY.trail[x.a.hex];
+    if (tr && tr.length > 1) {
+      const [hl, ho] = skyHome();
+      s += `<polyline class="sk-trail" points="${tr.concat([skyPos(x.a, t)]).map(([la, lo]) => `${(((lo - ho) * 111.2 * Math.cos(hl * Math.PI / 180)) * R).toFixed(1)},${(-(la - hl) * 111.2 * R).toFixed(1)}`).join(' ')}"/>`;
+    }
+    s += `<g class="sk-p" data-sky="${esc(x.a.hex)}" transform="translate(${(x.e * R).toFixed(1)} ${(-x.n * R).toFixed(1)})">${sel ? '<circle r="16" class="sk-glow"/>' : ''}${skyIcon(x.a, sel)}<circle r="15" fill="transparent"/></g>`;
+  }
+  return s;
+}
+function skyRadar(focus) {
+  const R = 92 / SKY_KM, rings = [5, 10, 20].map(k => `<circle r="${(k * R).toFixed(1)}" class="sk-ring"/><text x="${(k * R * .707 + 2).toFixed(1)}" y="${(-k * R * .707 - 2).toFixed(1)}" class="sk-rl">${k} km</text>`).join('');
+  const ph = -((Date.now() % 8000) / 1000).toFixed(2);
+  return `<svg class="sk-radar" viewBox="-100 -100 200 200" aria-hidden="true">
+    <defs><radialGradient id="skBg" r=".5"><stop offset="0" stop-color="#173A6B"/><stop offset="1" stop-color="#0D1E38"/></radialGradient>
+    <linearGradient id="skSw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6FE0B4" stop-opacity="0"/><stop offset="1" stop-color="#6FE0B4" stop-opacity=".22"/></linearGradient></defs>
+    <circle r="96" fill="url(#skBg)" class="sk-edge"/>${rings}
+    <path d="M0 -96 V96 M-96 0 H96" class="sk-cross"/>
+    <g class="sk-sweep" style="animation-delay:${ph}s"><path d="M0 0 L0 -96 A96 96 0 0 1 55 -78.6 Z" fill="url(#skSw)"/></g>
+    <text y="-84" class="sk-n">N</text>
+    <g class="sk-home"><circle r="6.5" /><path d="M-3.6 .8 L0 -2.8 L3.6 .8 M-2.5 0 V3 H2.5 V0" /></g>
+    <g class="sk-planes">${skyPlanes(Date.now(), focus)}</g></svg>`;
+}
+function skyTile() {
+  loadSky();
+  const L = skyList(), f = skyFocus(), home = esc(wxLoc().name || 'Zuhause');
+  const stale = SKY.ts && Date.now() - SKY.ts > 3 * 60000;
+  const off = !!SKY.err && (!SKY.ts || stale);
+  const cnt = off ? 'offline' : !SKY.ts ? 'lädt …' : L.length ? `${L.length} im Umkreis von ${Math.round(SKY_KM)} km` : `Umkreis ${Math.round(SKY_KM)} km`;
+  let info = '';
+  if (f) {
+    const x = skyRel(f), w = skyWho(f), rt = SKY.rt[f.cs] || {}, ty = skyType(f);
+    const vs = f.vr > 400 ? '<span class="sk-vs up">steigt</span>' : f.vr < -400 ? '<span class="sk-vs dn">sinkt</span>' : '';
+    const em = /^7[567]00$/.test(f.sq) ? `<span class="sk-badge red">Notfallcode ${esc(f.sq)}</span>` : '';
+    const badge = w.sca ? '<span class="sk-badge sca">Eine von uns!</span>' : w.mil ? '<span class="sk-badge mil">Militär</span>' : '';
+    const route = rt.dst ? `<div class="sk-route">${rt.orgN ? `<span>${esc(rt.orgN)}</span><i>${PLANE_MINI}</i>` : '<em>nach</em>'}<b>${esc(rt.dstN)}</b></div>` : '';
+    const wk = wxNow() ? wxKind(wxNow().code) : 'clear', cloudy = /cloud|fog|rain|snow|storm/.test(wk);
+    const look = skyLook(x);
+    const lookTxt = look ? (cloudy ? 'Über euch, aber wohl über den Wolken' : 'Jetzt rausschauen!') : '';
+    info = `<div class="sk-info">
+      <div class="sk-who"><b>${esc(w.op)}</b>${badge}${em}</div>
+      <div class="sk-ty">${esc([ty, f.cs && f.cs !== w.op ? f.cs : (f.reg && f.reg !== w.op ? f.reg : '')].filter(Boolean).join(' · '))}</div>
+      ${route}
+      <div class="sk-m"><span><b>${fmtInt(Math.round(x.altM / 100) * 100)}</b> m</span><span><b>${fmtInt(Math.round(f.gs * 1.852 / 10) * 10)}</b> km/h</span>${vs}</div>
+      <div class="sk-d" data-skdist>${skyDist(x)}</div>
+      ${lookTxt ? `<div class="sk-look ${cloudy ? 'dim' : ''}">${cloudy ? '' : I.eye(17)}<span>${esc(lookTxt)}</span></div>` : ''}
+    </div>`;
+  } else {
+    info = `<div class="sk-info sk-empty">${off ? `<b>Keine Flugdaten</b><span>adsb.lol ist gerade nicht erreichbar. Ich versuche es alle 30 Sekunden erneut.</span>` : SKY.ts ? `<b>Gerade ruhig</b><span>Kein Flugzeug im Umkreis von ${Math.round(SKY_KM)} km über ${home}.</span>` : '<b>Suche Flugzeuge …</b><span>Einen Moment.</span>'}</div>`;
+  }
+  const others = L.filter(x => !f || x.a.hex !== f.hex).slice(0, 2).map(x => {
+    const w = skyWho(x.a);
+    return `<button class="sk-o" data-sky="${esc(x.a.hex)}"><b>${esc(w.op)}</b><span>${esc(skyTypeS(x.a))}</span><span>${fmtInt(Math.round(x.altM / 100) * 100)} m</span><span>${x.km < 10 ? x.km.toFixed(1).replace('.', ',') : Math.round(x.km)} km</span></button>`;
+  }).join('');
+  return `<div class="tile sky"><div class="sk-head"><div class="t-h">Über uns</div><div class="sk-cnt">${esc(cnt)}</div></div>
+    <div class="sk-body">${skyRadar(f)}${info}</div>
+    ${others ? `<div class="sk-others">${others}</div>` : ''}
+    ${SKY.err && !off ? `<div class="sk-foot">Verbindung gestört · Stand ${hm(new Date(SKY.ts))}</div>` : ''}</div>`;
+}
+function paintSky() { const el = $('#hub .sky'); if (el && S.hub) el.outerHTML = skyTile(); }
+// sanfte Bewegung zwischen den Abfragen
+setInterval(() => {
+  if (!S.hub || nightDark || document.hidden) return;
+  const g = $('#hub .sk-planes'); if (!g) return;
+  g.innerHTML = skyPlanes(Date.now(), skyFocus());
+  const f = skyFocus(), d = $('#hub [data-skdist]');
+  if (f && d) d.textContent = skyDist(skyRel(f));
+  loadSky();
+}, 2000);
+
 // ---------- Timer ----------
 let TIMERS = LS.get('timers', []);
 let audioCtx = null, alarmLoop = null;
@@ -920,8 +1105,10 @@ function parseTimer(text) {
 }
 function timerTile() {
   const rows = TIMERS.map(t => { const left = t.end - Date.now(); return `<div class="tm-r ${left <= 0 ? 'ring' : ''}"><div class="tm-n">${esc(t.name)}</div><div class="tm-l" data-tml="${t.id}">${fmtLeft(left)}</div><button class="tm-x" data-tmx="${t.id}" aria-label="Timer stoppen">×</button><div class="tm-bar"><i data-tmb="${t.id}" style="width:${Math.max(0, Math.min(100, 100 * (1 - left / t.total))).toFixed(1)}%"></i></div></div>`; }).join('');
-  return `<div class="tile timer"><div class="tm-head"><div class="t-h">Timer</div>${rows ? `<button class="tm-add" data-tmc="1">${I.plus(18)} Neu</button>` : ''}</div>${rows ? `<div class="tm-list">${rows}</div>` : `
-    <div class="tm-q">${[3, 5, 10, 15, 30].map(m => `<button data-tmq="${m}">${m}<small>min</small></button>`).join('')}<button data-tmc="1" class="tm-c">${I.plus(18)}</button></div>`}</div>`;
+  const g = Array.from({ length: 15 }, (_, k) => `<button data-tmq="${k + 1}" aria-label="${k + 1} ${k ? 'Minuten' : 'Minute'}">${k + 1}</button>`).join('');
+  return `<div class="tile timer ${rows ? 'run' : ''}"><div class="tm-head"><div class="t-h">Timer <span>${rows ? TIMERS.length + (TIMERS.length > 1 ? ' laufen' : ' läuft') : 'Minuten'}</span></div>${rows ? '' : `<button class="tm-own" data-tmc="1">${I.plus(16)} Eigener</button>`}</div>
+    ${rows ? `<div class="tm-list">${rows}</div>` : ''}
+    <div class="tm-g">${g}${rows ? `<button class="tm-plus" data-tmc="1" aria-label="Eigener Timer">${I.plus(18)}</button>` : ''}</div></div>`;
 }
 const TM_PRESETS = [['Eier', 7], ['Nudeln', 9], ['Pizza', 12], ['Reis', 20], ['Tee', 4], ['Backofen', 30], ['Fläschchen', 3], ['Mittagsschlaf', 60]];
 function openTimer() {
@@ -1034,15 +1221,16 @@ function calTile() {
   loadCal();
   if (!CALS.length) return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-empty"><p>Google-Kalender verbinden: geheime iCal-Adresse in den Einstellungen eintragen.</p><button class="pill" data-open-settings="cal">Kalender verbinden</button></div></div>`;
   const t0 = new Date(now()); t0.setHours(0, 0, 0, 0);
-  const evs = CALC.ev.filter(e => e.e > Date.now() && e.s < Date.now() + 8 * 86400000).slice(0, 12);
+  const evs = CALC.ev.filter(e => e.e > Date.now()).slice(0, 5);
   let h = '', lastDay = '';
   for (const e of evs) {
-    const d = new Date(e.s), day = ymd(d < t0 ? t0 : d);
-    if (day !== lastDay) { h += `<div class="cal-d">${esc(relDay(day) === 'heute' ? 'Heute' : relDay(day) === 'morgen' ? 'Morgen' : dayLong(day))}</div>`; lastDay = day; }
+    const d = new Date(e.s), day = ymd(d < t0 ? t0 : d), rd = relDay(day);
+    const dl = rd === 'heute' ? 'Heute' : rd === 'morgen' ? 'Morgen' : dayShort(day).replace(', ', ' ');
     const live = !e.allDay && e.s <= Date.now() && e.e > Date.now();
-    h += `<div class="cal-r ${live ? 'live' : ''}" style="--cc:${e.col}"><span class="cal-t">${e.allDay ? 'ganztägig' : hm(d)}</span><b>${esc(e.t)}</b></div>`;
+    h += `<div class="cal-r ${live ? 'live' : ''} ${day === lastDay ? 'same' : ''}" style="--cc:${e.col}"><span class="cal-dl">${day === lastDay ? '' : esc(dl)}</span><span class="cal-t">${live ? 'jetzt' : e.allDay ? 'ganzt.' : hm(d)}</span><b>${esc(e.t)}</b></div>`;
+    lastDay = day;
   }
-  return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten 7 Tagen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : `<div class="cal-foot">${CALS.map(c => `<i style="background:${c.color}"></i>${esc(c.name)}`).join(' ')}${CALC.ts ? ' · ' + hm(new Date(CALC.ts)) : ''}</div>`}</div>`;
+  return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten zwei Wochen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : `<div class="cal-foot">${CALS.map(c => `<i style="background:${c.color}"></i>${esc(c.name)}`).join(' ')}${CALC.ts ? ' · ' + hm(new Date(CALC.ts)) : ''}</div>`}</div>`;
 }
 
 // ---------- Gemeinsame Einstellungen (Kalender) über einen Kommentar am Projekt „Haushalt“ ----------
@@ -1155,10 +1343,10 @@ function renderHub() {
     const names = joinDe(p.bins.map(b => b[1]));
     const soon = p.day <= addDays(t0, 1);
     const days = Math.round((new Date(p.day + 'T12:00') - new Date(t0 + 'T12:00')) / 86400000);
-    muell = `<div class="tile muell ${soon ? 'alert' : ''}"><div class="t-h">Müllabfuhr</div><div class="m-row"><div class="bins-big">${p.bins.map(bigBin).join('')}</div>
-      <div class="m-txt"><div class="m-when">${soon ? (p.day === t0 ? 'Heute' : 'Heute Abend raus') : days === 2 ? 'Übermorgen' : 'In ' + days + ' Tagen'}</div><div class="m-what">${esc(names)}${soon ? '' : ' · ' + esc(dayShort(p.day))}</div></div></div>
-      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Tonnen sind draußen</button>` : ''}</div>`;
-  } else muell = `<div class="tile muell"><div class="t-h">Müllabfuhr</div><div class="m-what" style="margin-top:auto">Keine Termine eingetragen</div></div>`;
+    muell = `<div class="tile muell ${soon ? 'alert' : ''}"><div class="m-main"><div class="t-h">Müllabfuhr</div><div class="m-row"><div class="bins-big">${p.bins.map(bigBin).join('')}</div>
+      <div class="m-txt"><div class="m-when">${soon ? (p.day === t0 ? 'Heute' : 'Heute Abend raus') : days === 2 ? 'Übermorgen' : 'In ' + days + ' Tagen'}</div><div class="m-what">${esc(names)}${soon ? '' : ' · ' + esc(dayShort(p.day))}</div></div></div></div>
+      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Sind draußen</button>` : ''}</div>`;
+  } else muell = `<div class="tile muell"><div class="m-main"><div class="t-h">Müllabfuhr</div><div class="m-what">Keine Termine eingetragen</div></div></div>`;
 
   const keep = {}; ['.t-list', '.fl-cards', '.cal-list'].forEach(k => { const el = $('#hub ' + k); if (el) keep[k] = el.scrollTop; });
   const w = wxNow();
@@ -1175,7 +1363,8 @@ function renderHub() {
   ${timerTile()}
   ${muell}
   ${calTile()}
-  ${fleetTile()}`;
+  ${fleetTile()}
+  ${skyTile()}`;
   for (const k in keep) { const el = $('#hub ' + k); if (el) el.scrollTop = keep[k]; }
   renderNight();
 }
@@ -1641,7 +1830,8 @@ document.addEventListener('click', e => {
   if (t.closest('#hubAdd')) return openAdd('');
   if (t.closest('#hubMic')) return listen('hub');
   if (t.closest('#hubGear')) return openSettings();
-  const tq = t.closest('[data-tmq]'); if (tq) return addTimer(+tq.dataset.tmq * 60, tq.dataset.tmq + ' Minuten');
+  const sk = t.closest('[data-sky]'); if (sk) { SKY.sel = sk.dataset.sky; SKY.selTs = Date.now(); vib(10); const f = skyFocus(); paintSky(); if (f) skyRoute(f).then(paintSky); return; }
+  const tq = t.closest('[data-tmq]'); if (tq) return addTimer(+tq.dataset.tmq * 60, tq.dataset.tmq === '1' ? '1 Minute' : tq.dataset.tmq + ' Minuten');
   if (t.closest('[data-tmc]')) return openTimer();
   const tx = t.closest('[data-tmx]'); if (tx) return stopTimer(tx.dataset.tmx);
   const ao = t.closest('[data-al-off]'); if (ao) return alarmOff(ao.dataset.alOff);
