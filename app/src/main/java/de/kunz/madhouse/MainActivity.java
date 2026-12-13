@@ -161,18 +161,6 @@ public class MainActivity extends Activity {
             getSharedPreferences("madhouse", MODE_PRIVATE).edit().putInt("weckH", stunde).putInt("weckM", minute).apply();
         }
 
-        // Gemini-App öffnen (nutzt das Google-Konto des Geräts); sonst Gemini im Browser
-        @JavascriptInterface
-        public boolean openGemini() {
-            try {
-                Intent i = getPackageManager().getLaunchIntentForPackage("com.google.android.apps.bard");
-                if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app"));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                return true;
-            } catch (Exception e) { return false; }
-        }
-
         @JavascriptInterface
         public void vibrate(int ms) {
             try {
@@ -214,19 +202,31 @@ public class MainActivity extends Activity {
                 int status = 0; String text = "";
                 try {
                     URL u = new URL(adresse);
-                    if (!erlaubt(u)) throw new Exception("nicht erlaubt");
-                    HttpURLConnection c = (HttpURLConnection) u.openConnection();
-                    c.setConnectTimeout(8000); c.setReadTimeout(15000);
-                    c.setRequestMethod(methode);
-                    c.setRequestProperty("User-Agent", "MadhousePlanner/1.0 (privat)");
-                    JSONObject h = new JSONObject(kopf == null || kopf.isEmpty() ? "{}" : kopf);
-                    java.util.Iterator<String> it = h.keys();
-                    while (it.hasNext()) { String k = it.next(); c.setRequestProperty(k, h.getString(k)); }
-                    if (inhalt != null && !inhalt.isEmpty() && !"GET".equals(methode)) {
-                        c.setDoOutput(true);
-                        c.getOutputStream().write(inhalt.getBytes("UTF-8"));
+                    String m = methode, body = inhalt;
+                    HttpURLConnection c = null;
+                    // Weiterleitungen selbst verfolgen (z. B. Google Apps Script), jedes Ziel muss erlaubt sein
+                    for (int hop = 0; hop < 6; hop++) {
+                        if (!erlaubt(u)) throw new Exception("nicht erlaubt");
+                        c = (HttpURLConnection) u.openConnection();
+                        c.setInstanceFollowRedirects(false);
+                        c.setConnectTimeout(8000); c.setReadTimeout(20000);
+                        c.setRequestMethod(m);
+                        c.setRequestProperty("User-Agent", "MadhousePlanner/1.0 (privat)");
+                        JSONObject h = new JSONObject(kopf == null || kopf.isEmpty() ? "{}" : kopf);
+                        java.util.Iterator<String> it = h.keys();
+                        while (it.hasNext()) { String k = it.next(); c.setRequestProperty(k, h.getString(k)); }
+                        if (body != null && !body.isEmpty() && !"GET".equals(m)) {
+                            c.setDoOutput(true);
+                            c.getOutputStream().write(body.getBytes("UTF-8"));
+                        }
+                        status = c.getResponseCode();
+                        if (status < 300 || status >= 400) break;
+                        String loc = c.getHeaderField("Location");
+                        c.disconnect();
+                        if (loc == null) break;
+                        u = new URL(u, loc);
+                        if (status != 307 && status != 308) { m = "GET"; body = null; }
                     }
-                    status = c.getResponseCode();
                     InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();
                     if (in != null) {
                         ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -245,7 +245,7 @@ public class MainActivity extends Activity {
     private boolean erlaubt(URL u) {
         String h = u.getHost().toLowerCase(), pr = u.getProtocol();
         if (!"https".equals(pr) && !"http".equals(pr)) return false;
-        if (h.endsWith("adsb.lol") || h.equals("calendar.google.com")) return "https".equals(pr);
+        if (h.endsWith("adsb.lol") || h.equals("calendar.google.com") || h.equals("script.google.com") || h.equals("script.googleusercontent.com")) return "https".equals(pr);
         java.util.Set<String> s = getSharedPreferences("madhouse", MODE_PRIVATE).getStringSet("hosts", new java.util.HashSet<>());
         return s.contains(h);
     }

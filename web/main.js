@@ -1183,15 +1183,20 @@ let CALC = LS.get('calcache', { ts: 0, ev: [], err: '' });
 const CAL_COLORS = ['#1D4F91', '#2B8A9A', '#B7832F', '#9C4F78', '#4F63A8', '#2E8B6A'];
 let calBusy = false;
 async function loadCal(force) {
-  if (!CALS.length || calBusy || (!force && Date.now() - CALC.ts < 15 * 60000)) return;
+  if ((!CALS.length && !CALW) || calBusy || (!force && Date.now() - CALC.ts < (CALW ? 5 : 15) * 60000)) return;
   calBusy = true;
   const from = new Date(now()); from.setHours(0, 0, 0, 0);
   const to = new Date(from.getTime() + 15 * 86400000);
-  let ev = [], err = '';
+  let ev = [], err = '', viaW = '';
+  if (CALW) {
+    try { const j = await calwCall({ a: 'list' }); viaW = j.id || calId(); const col = famCol(); ev = (j.ev || []).map(x => calwEv(x, col, j.cal)).filter(e => e.e > from.getTime() && e.s < to.getTime()); }
+    catch (e) { err = e.key ? 'Kalender-Brücke: Schlüssel passt nicht' : ''; }
+  }
   for (let i = 0; i < CALS.length; i++) {
     const c = CALS[i];
+    if (viaW && decodeURIComponent(c.url).includes(viaW)) continue; // schon über die Brücke geladen
     try { const txt = await http(c.url.replace(/^webcal:/, 'https:')); ev = ev.concat(parseICS(txt, from, to).map(e => Object.assign(e, { cal: c.name, col: c.color || CAL_COLORS[i % CAL_COLORS.length] }))); }
-    catch (e) { err = AND ? `„${c.name}“ nicht erreichbar` : 'Kalender werden nur in der Android-App geladen'; }
+    catch (e) { err = err || (AND ? `„${c.name}“ nicht erreichbar` : 'Kalender werden nur in der Android-App geladen'); }
   }
   ev.sort((a, b) => a.s - b.s);
   CALC = { ts: Date.now(), ev, err }; LS.set('calcache', CALC);
@@ -1269,7 +1274,7 @@ function parseICS(text, from, to) {
 }
 function calTile() {
   loadCal();
-  if (!CALS.length) return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-empty"><p>Google-Kalender verbinden: geheime iCal-Adresse in den Einstellungen eintragen.</p><button class="pill" data-open-settings="cal">Kalender verbinden</button></div></div>`;
+  if (!CALS.length && !CALW) return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-empty"><p>Google-Kalender verbinden: geheime iCal-Adresse in den Einstellungen eintragen.</p><button class="pill" data-open-settings="cal">Kalender verbinden</button></div></div>`;
   const t0 = new Date(now()); t0.setHours(0, 0, 0, 0);
   const evs = CALC.ev.filter(e => e.e > Date.now()).slice(0, 5);
   let h = '', lastDay = '';
@@ -1277,10 +1282,10 @@ function calTile() {
     const d = new Date(e.s), day = ymd(d < t0 ? t0 : d), rd = relDay(day);
     const dl = rd === 'heute' ? 'Heute' : rd === 'morgen' ? 'Morgen' : dayShort(day).replace(', ', ' ');
     const live = !e.allDay && e.s <= Date.now() && e.e > Date.now();
-    h += `<div class="cal-r ${live ? 'live' : ''} ${day === lastDay ? 'same' : ''}" style="--cc:${e.col}"><span class="cal-dl">${day === lastDay ? '' : esc(dl)}</span><span class="cal-t">${live ? 'jetzt' : e.allDay ? 'ganzt.' : hm(d)}</span><b>${esc(e.t)}</b></div>`;
+    h += `<div class="cal-r ${live ? 'live' : ''} ${day === lastDay ? 'same' : ''} ${e.pend ? 'pend' : ''}" style="--cc:${e.col}"><span class="cal-dl">${day === lastDay ? '' : esc(dl)}</span><span class="cal-t">${live ? 'jetzt' : e.allDay ? 'ganzt.' : hm(d)}</span><b>${esc(e.t)}</b></div>`;
     lastDay = day;
   }
-  return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten zwei Wochen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : `<div class="cal-foot">${CALS.map(c => `<i style="background:${c.color}"></i>${esc(c.name)}`).join(' ')}${CALC.ts ? ' · ' + hm(new Date(CALC.ts)) : ''}</div>`}</div>`;
+  return `<div class="tile cal"><div class="cal-head"><div class="t-h">Kalender</div><button class="cal-add" data-termin="1" aria-label="Termin eintragen">${I.plus(16)} Termin</button></div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten zwei Wochen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : `<div class="cal-foot">${(CALS.length ? CALS : [{ name: 'Familie', color: famCol() }]).map(c => `<i style="background:${c.color}"></i>${esc(c.name)}`).join(' ')}${CALC.ts ? ' · ' + hm(new Date(CALC.ts)) : ''}</div>`}</div>`;
 }
 
 // ---------- Gemeinsame Einstellungen (Kalender) über einen Kommentar am Projekt „Haushalt“ ----------
@@ -1297,12 +1302,13 @@ async function syncShared(force) {
   const localTs = LS.get('cals-ts', 0);
   if (remote && (remote.ts || 0) > localTs) {
     CALS = remote.cals || []; LS.set('cals', CALS); LS.set('cals-ts', remote.ts || 0);
+    if ('calw' in remote) { CALW = remote.calw || null; LS.set('calw', CALW); }
     CALC.ts = 0; loadCal(true);
     return;
   }
-  if ((!remote && CALS.length) || (remote && localTs > (remote.ts || 0))) {
+  if ((!remote && (CALS.length || CALW)) || (remote && localTs > (remote.ts || 0))) {
     const ts = localTs || Date.now(); LS.set('cals-ts', ts);
-    const content = SH_MARK + '\n```json\n' + JSON.stringify({ v: 1, ts, cals: CALS }) + '\n```';
+    const content = SH_MARK + '\n```json\n' + JSON.stringify({ v: 1, ts, cals: CALS, calw: CALW }) + '\n```';
     if (c) await api('POST', '/comments/' + c.id, { content });
     else await api('POST', '/comments', { project_id: S.cfg.haushalt, content });
   }
@@ -1313,17 +1319,226 @@ function openCals() {
   sheet(`<h2>Familienkalender</h2>
     <div id="calList">${CALS.map((c, i) => `<div class="card row-card"><span class="cal-dot" style="background:${c.color || CAL_COLORS[i % CAL_COLORS.length]}"></span><div class="grow"><h3>${esc(c.name)}</h3><div class="line">${esc(c.url.slice(0, 48))}…</div></div><button class="chip" data-calrm="${i}">Entfernen</button></div>`).join('') || '<p class="note">Noch kein Kalender verbunden.</p>'}</div>
     ${CALS.length ? `<p class="note">${CALC.ts ? 'Zuletzt geladen ' + hm(new Date(CALC.ts)) + ' Uhr · ' + CALC.ev.length + ' Termine in 14 Tagen' : 'Noch nicht geladen'}${CALC.err ? ' · ' + esc(CALC.err) : ''}</p><div class="chips"><button class="chip" id="calNow">Jetzt laden</button></div>` : ''}
+    <button class="set-r card" id="calW"><div class="grow"><b>Termine aus der App eintragen</b><small>${CALW ? 'Kalender-Brücke verbunden' : 'Noch nicht eingerichtet'}</small></div><span class="chev">›</span></button>
     <div class="field"><label>Name</label><input id="calName" placeholder="z. B. Daniel, Familie" autocomplete="off"></div>
     <div class="field"><label>Geheime Adresse im iCal-Format</label><input id="calUrl" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
     <p class="note">Google Kalender im Browser → Einstellungen → links den Kalender wählen → „Kalender integrieren“ → „Geheime Adresse im iCal-Format“ kopieren. Die Kalender gelten automatisch auf allen Madhouse-Geräten (gespeichert als Kommentar am Todoist-Projekt „Haushalt“).</p>
     <div class="btnrow"><button class="pill" id="calClose">Fertig</button><button class="pill pri" id="calAdd">Hinzufügen</button></div>`);
   $('#calClose').onclick = closeSheet;
+  $('#calW').onclick = () => openCalw();
   if ($('#calNow')) $('#calNow').onclick = async () => { $('#calNow').textContent = 'Lädt …'; await syncShared(true).catch(() => { }); CALC.ts = 0; calBusy = false; await loadCal(true); openCals(); };
   $$('[data-calrm]').forEach(b => b.onclick = () => { CALS.splice(+b.dataset.calrm, 1); calsChanged(); openCals(); });
   $('#calAdd').onclick = () => {
     const url = $('#calUrl').value.trim(), name = $('#calName').value.trim() || 'Kalender ' + (CALS.length + 1);
     if (!/^(https|webcal):\/\/.+/.test(url)) return toast('Bitte die komplette Adresse einfügen');
     CALS.push({ name, url, color: CAL_COLORS[CALS.length % CAL_COLORS.length] }); calsChanged(); openCals();
+  };
+}
+
+// ---------- Termine eintragen: Kalender-Brücke (Google Apps Script im Konto des Kalenderbesitzers) ----------
+// Die App kann sich in der Android-Hülle nicht bei Google anmelden. Das Skript läuft als Web-App im eigenen Google-Konto,
+// trägt Termine in den Familienkalender ein und liefert sie ohne iCal-Verzögerung. Zugang über einen Schlüssel aus der App.
+let CALW = LS.get('calw', null);
+const calId = () => { for (const c of CALS) { const m = /\/ical\/([^/]+)\/private/.exec(c.url || ''); if (m) return decodeURIComponent(m[1]); } return ''; };
+function calwScript(key, id) {
+  return `// Madhouse Planner – Kalender-Brücke für den Familienkalender
+// Bereitstellen als Web-App: Ausführen als „Ich“, Zugriff „Jeder“. Den Schlüssel nicht weitergeben.
+const KEY = '${key}';
+const CAL_ID = '${id}';
+
+function doGet(e) { return out(handle((e && e.parameter) || {})); }
+function doPost(e) { let b = {}; try { b = JSON.parse(e.postData.contents); } catch (x) { } return out(handle(b)); }
+
+function handle(b) {
+  if (b.k !== KEY) return { ok: false, err: 'key' };
+  const cal = (CAL_ID && CalendarApp.getCalendarById(CAL_ID)) || CalendarApp.getCalendarsByName('Familie')[0] || CalendarApp.getDefaultCalendar();
+  const tz = cal.getTimeZone();
+  if (b.a === 'add') {
+    const t = String(b.t || '').slice(0, 200) || 'Termin';
+    let ev;
+    if (b.ad) {
+      const d = b.d.split('-').map(Number);
+      ev = cal.createAllDayEvent(t, new Date(d[0], d[1] - 1, d[2], 12));
+    } else ev = cal.createEvent(t, new Date(b.s), new Date(b.e));
+    if (b.n) ev.setDescription(String(b.n).slice(0, 2000));
+    return { ok: true, ev: map(ev, tz) };
+  }
+  if (b.a === 'del') { const ev = cal.getEventById(String(b.id || '')); if (ev) ev.deleteEvent(); return { ok: true }; }
+  const from = new Date(Date.now() - 86400000), to = new Date(Date.now() + 16 * 86400000);
+  return { ok: true, cal: cal.getName(), id: cal.getId(), ev: cal.getEvents(from, to).map(x => map(x, tz)) };
+}
+function map(x, tz) {
+  const ad = x.isAllDayEvent();
+  return { id: x.getId(), t: x.getTitle(), ad: ad,
+    s: ad ? Utilities.formatDate(x.getAllDayStartDate(), tz, 'yyyy-MM-dd') : x.getStartTime().getTime(),
+    e: ad ? Utilities.formatDate(x.getAllDayEndDate(), tz, 'yyyy-MM-dd') : x.getEndTime().getTime() };
+}
+function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+`;
+}
+async function calwCall(body, w) {
+  w = w || CALW;
+  if (!w) throw new Error('nicht verbunden');
+  const txt = await http(w.url, { method: 'POST', body: JSON.stringify(Object.assign({ k: w.key }, body)) });
+  let j; try { j = JSON.parse(txt); } catch (e) { throw Object.assign(new Error('Antwort unlesbar'), { bad: true }); }
+  if (!j.ok) throw Object.assign(new Error(j.err === 'key' ? 'Schlüssel passt nicht' : 'Fehler im Skript'), { key: j.err === 'key' });
+  return j;
+}
+const dParse = s => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d).getTime(); };
+function calwEv(x, col, name) {
+  return x.ad ? { id: x.id, t: x.t, s: dParse(x.s), e: dParse(x.e), allDay: true, col, cal: name } : { id: x.id, t: x.t, s: +x.s, e: +x.e, allDay: false, col, cal: name };
+}
+const famCol = () => { const i = CALS.findIndex(c => calId() && decodeURIComponent(c.url).includes(calId())); return i >= 0 ? (CALS[i].color || CAL_COLORS[i % CAL_COLORS.length]) : CAL_COLORS[0]; };
+// Wann? aus „morgen 15 Uhr“, „am 20.12. um 18:30“, „Montag 9 Uhr“, „um 14 Uhr“
+function parseWhen(s) {
+  if (!s) return null;
+  s = String(s).toLowerCase();
+  const base = new Date(now()); base.setHours(0, 0, 0, 0);
+  const plus = n => new Date(base.getFullYear(), base.getMonth(), base.getDate() + n);
+  let d = null, rest = s;
+  const dm = /(\d{1,2})\.(\d{1,2})\.?(\d{2,4})?(?!\d|\s*uhr)/.exec(s);
+  if (dm && +dm[2] >= 1 && +dm[2] <= 12) {
+    let y = dm[3] ? +dm[3] : base.getFullYear(); if (y < 100) y += 2000;
+    d = new Date(y, +dm[2] - 1, +dm[1]);
+    if (!dm[3] && d < base) d = new Date(y + 1, +dm[2] - 1, +dm[1]);
+    if (d.getDate() !== +dm[1]) d = null;
+    rest = s.replace(dm[0], ' ');
+  } else if (/übermorgen/.test(s)) d = plus(2);
+  else if (/morgen/.test(s)) d = plus(1);
+  else if (/heute/.test(s)) d = base;
+  else if (/nächste\w*\s+woche/.test(s)) d = plus(((8 - base.getDay()) % 7) || 7);
+  else {
+    const w = /(sonntag|montag|dienstag|mittwoch|donnerstag|freitag|samstag)/.exec(s);
+    if (w) d = plus(((['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'].indexOf(w[1]) - base.getDay() + 7) % 7) || 7);
+  }
+  const tm = /(\d{1,2})(?:[:.](\d{2}))?\s*uhr|um\s+(\d{1,2})(?:[:.](\d{2}))?|\b(\d{1,2}):(\d{2})\b/.exec(rest);
+  let time = null;
+  if (tm) {
+    const h = +(tm[1] || tm[3] || tm[5]), mi = +(tm[2] || tm[4] || tm[6] || 0);
+    if (h < 24 && mi < 60) time = pad(h) + ':' + pad(mi);
+  }
+  if (!d && time) d = base;
+  return d ? { date: ymd(d), time } : null;
+}
+const evWhen = ev => ev.allDay ? `${dayShort(ymd(new Date(ev.s))).replace(', ', ' ')} · ganztägig` : `${dayShort(ymd(new Date(ev.s))).replace(', ', ' ')} · ${hm(new Date(ev.s))} Uhr`;
+// Termin anlegen: sofort sichtbar, dann über die Brücke
+async function addEvent(o) {
+  const tmp = 'tmp' + Date.now();
+  const ev = o.allDay ? { id: tmp, t: o.t, s: dParse(o.date), e: dParse(o.date) + 86400000, allDay: true } : { id: tmp, t: o.t, s: o.s, e: o.e, allDay: false };
+  Object.assign(ev, { col: famCol(), cal: 'Familie', pend: true });
+  CALC.ev = CALC.ev.concat([ev]).sort((a, b) => a.s - b.s);
+  if (S.hub) renderHub();
+  try {
+    const j = await calwCall(o.allDay ? { a: 'add', t: o.t, ad: true, d: o.date } : { a: 'add', t: o.t, s: o.s, e: o.e });
+    const real = calwEv(j.ev, ev.col, 'Familie');
+    CALC.ev = CALC.ev.map(x => x.id === tmp ? real : x); LS.set('calcache', CALC);
+    if (S.hub) renderHub();
+    snack(`Termin eingetragen: ${o.t} · ${evWhen(real)}`, 'Rückgängig', async () => {
+      CALC.ev = CALC.ev.filter(x => x.id !== real.id); if (S.hub) renderHub();
+      try { await calwCall({ a: 'del', id: real.id }); toast('Termin entfernt'); } catch (e) { toast('Entfernen hat nicht geklappt'); CALC.ts = 0; loadCal(true); }
+    });
+  } catch (e) {
+    CALC.ev = CALC.ev.filter(x => x.id !== tmp); if (S.hub) renderHub();
+    snack(e.key ? 'Kalender-Brücke: Schlüssel passt nicht' : 'Termin nicht eingetragen – keine Verbindung', 'Nochmal', () => openTermin(o));
+  }
+}
+// Termin aus Schnelleingabe („Kinderarzt morgen 15 Uhr“)
+function termFromParsed(p) {
+  const title = p.text.charAt(0).toUpperCase() + p.text.slice(1);
+  const w = parseWhen(p.due);
+  if (!w) return openTermin({ t: title });
+  if (!w.time) return addEvent({ t: title, allDay: true, date: w.date });
+  const s = new Date(w.date + 'T' + w.time + ':00').getTime();
+  addEvent({ t: title, allDay: false, s, e: s + 3600000 });
+}
+function openTermin(pre) {
+  pre = pre || {};
+  if (!CALW) return openCalw(true);
+  const t0 = new Date(now()); t0.setHours(0, 0, 0, 0);
+  const nextH = new Date(now()); nextH.setMinutes(0, 0, 0); nextH.setHours(nextH.getHours() + 1);
+  let date = pre.date || (pre.s ? ymd(new Date(pre.s)) : ymd(nextH.getHours() < 7 ? t0 : nextH));
+  let time = pre.s ? hm(new Date(pre.s)) : (pre.time || hm(nextH));
+  let allDay = !!pre.allDay, dur = pre.s && pre.e ? Math.round((pre.e - pre.s) / 60000) : 60;
+  const DURS = [[30, '30 min'], [60, '1 Std.'], [90, '1½ Std.'], [120, '2 Std.'], [180, '3 Std.']];
+  const dayBtns = () => [[0, 'Heute'], [1, 'Morgen'], [2, 'Übermorgen']].map(([n, l]) => { const v = ymd(new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() + n)); return `<button class="chip ${date === v ? 'on' : ''}" data-tday="${v}">${l}</button>`; }).join('');
+  sheet(`<h2>Termin im Familienkalender</h2>
+    <div class="inp"><input id="tmT" placeholder="Was? z. B. Kinderarzt Malea" enterkeyhint="done" autocomplete="off" value="${esc(pre.t || '')}">${canListen() ? `<button class="ibtn" data-mic="tmT" aria-label="Sprechen">${I.mic(22)}</button>` : ''}</div>
+    <div class="tm-f"><label>Tag</label><div class="chips" id="tmDays">${dayBtns()}</div><input type="date" id="tmD" value="${date}" class="tm-in"></div>
+    <div class="tm-f"><label>Uhrzeit</label><div class="tm-row"><input type="time" id="tmS" value="${time}" class="tm-in" ${allDay ? 'disabled' : ''}><button class="chip ${allDay ? 'on' : ''}" id="tmAd">Ganztägig</button></div></div>
+    <div class="tm-f" id="tmDurF" ${allDay ? 'hidden' : ''}><label>Dauer</label><div class="chips" id="tmDur">${DURS.map(([m, l]) => `<button class="chip ${dur === m ? 'on' : ''}" data-tdur="${m}">${l}</button>`).join('')}</div></div>
+    <p class="note" id="tmSum"></p>
+    <div class="btnrow"><button class="pill" id="tmX">Abbrechen</button><button class="pill pri" id="tmGo">Eintragen</button></div>`);
+  const sum = () => {
+    const d = new Date(date + 'T00:00:00');
+    $('#tmSum').textContent = isNaN(d) ? '' : `${dayLong(date)}${allDay ? ', ganztägig' : `, ${time}–${hm(new Date(new Date(date + 'T' + time + ':00').getTime() + dur * 60000))} Uhr`} · Kalender „Familie“`;
+  };
+  // Text mit Datum („morgen 15 Uhr“) füllt die Felder
+  $('#tmT').addEventListener('input', () => {
+    const w = parseWhen(RE_DATE.exec($('#tmT').value) ? RE_DATE.exec($('#tmT').value)[0] : '');
+    if (w) { date = w.date; $('#tmD').value = date; $('#tmDays').innerHTML = dayBtns(); if (w.time) { time = w.time; $('#tmS').value = time; } sum(); }
+  });
+  $('#tmDays').addEventListener('click', e => { const b = e.target.closest('[data-tday]'); if (!b) return; date = b.dataset.tday; $('#tmD').value = date; $('#tmDays').innerHTML = dayBtns(); sum(); });
+  $('#tmD').onchange = () => { date = $('#tmD').value || date; $('#tmDays').innerHTML = dayBtns(); sum(); };
+  $('#tmS').onchange = () => { time = $('#tmS').value || time; sum(); };
+  $('#tmAd').onclick = () => { allDay = !allDay; $('#tmAd').classList.toggle('on', allDay); $('#tmS').disabled = allDay; $('#tmDurF').hidden = allDay; sum(); };
+  $('#tmDur').addEventListener('click', e => { const b = e.target.closest('[data-tdur]'); if (!b) return; dur = +b.dataset.tdur; $$('#tmDur .chip').forEach(c => c.classList.toggle('on', c === b)); sum(); });
+  $('#tmX').onclick = closeSheet;
+  const go = () => {
+    let t = $('#tmT').value.trim();
+    const m = RE_DATE.exec(t); if (m) t = (t.slice(0, m.index) + t.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim();
+    t = t.replace(/^termin\s*[:,-]?\s*/i, '').replace(/[\s.,;:–-]+$/, '');
+    if (!t) { toast('Bitte eintragen, was ansteht'); return $('#tmT').focus(); }
+    t = t.charAt(0).toUpperCase() + t.slice(1);
+    closeSheet();
+    if (allDay) return addEvent({ t, allDay: true, date });
+    const s = new Date(date + 'T' + time + ':00').getTime();
+    addEvent({ t, allDay: false, s, e: s + dur * 60000 });
+  };
+  $('#tmGo').onclick = go;
+  $('#tmT').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  sum();
+  setTimeout(() => { if (!pre.t) $('#tmT').focus(); }, 80);
+}
+function newKey() { const a = new Uint8Array(18); crypto.getRandomValues(a); return btoa(String.fromCharCode(...a)).replace(/[+/=]/g, c => ({ '+': '-', '/': '_', '=': '' }[c])); }
+function openCalw(fromTermin, msg) {
+  let pend = LS.get('calw-pend', '');
+  if (!pend) { pend = newKey(); LS.set('calw-pend', pend); }
+  const id = calId();
+  const code = calwScript(pend, id);
+  sheet(`<h2>Termine aus der App eintragen</h2>
+    ${CALW ? `<p class="note ok-note">Verbunden. Termine landen im Kalender „Familie“ und erscheinen sofort im Hub – auf allen Madhouse-Geräten.</p>` : `<p class="note">${fromTermin ? 'Dafür einmal die Kalender-Brücke einrichten. ' : ''}Die Brücke ist ein kleines Skript in deinem Google-Konto. Es trägt Termine in den Familienkalender ein und zeigt neue Termine sofort im Hub. Am einfachsten am Computer in der Web-Version einrichten, danach gilt es auf allen Geräten.</p>`}
+    ${id ? '' : '<p class="note warn-note">Tipp: Erst unter „Familienkalender“ die iCal-Adresse von „Familie“ eintragen, dann weiß das Skript, welcher Kalender gemeint ist. Sonst nimmt es den Kalender namens „Familie“.</p>'}
+    <ol class="steps">
+      <li><b>Skript kopieren</b><span>Es enthält einen geheimen Schlüssel, der nur zu deinen Geräten passt.</span><button class="pill pri cw-copy" id="cwCopy">Skript kopieren</button><textarea id="cwCode" class="code" readonly rows="4">${esc(code)}</textarea></li>
+      <li><b>In Google einfügen</b><span>script.google.com öffnen (mit dem Konto, dem „Familie“ gehört) → „Neues Projekt“ → alles markieren, durch das Skript ersetzen → Speichern.</span></li>
+      <li><b>Als Web-App bereitstellen</b><span>„Bereitstellen“ → „Neue Bereitstellung“ → Zahnrad → „Web-App“. Ausführen als: „Ich“. Zugriff: „Jeder“. → „Bereitstellen“ → Zugriff autorisieren. Zeigt Google „Diese App wurde nicht überprüft“: „Erweitert“ → „Zu … wechseln“. Es ist dein eigenes Skript.</span></li>
+      <li><b>Web-App-URL hier einfügen</b><div class="inp" style="margin-top:6px"><input id="cwUrl" placeholder="https://script.google.com/macros/s/…/exec" autocapitalize="off" autocomplete="off" spellcheck="false" inputmode="url" value="${esc(CALW ? CALW.url : '')}"><button class="go" id="cwPaste" style="width:auto;padding:0 16px;border-radius:12px">Einfügen</button></div></li>
+    </ol>
+    ${msg ? `<p class="note" style="color:${msg.ok ? 'var(--ok, #2E7D4F)' : '#B3542F'}">${esc(msg.t)}</p>` : ''}
+    <div class="btnrow">${CALW ? '<button class="pill" id="cwOff">Trennen</button>' : '<button class="pill" id="cwX">Später</button>'}<button class="pill pri" id="cwGo">${CALW ? 'Erneut prüfen' : 'Verbinden'}</button></div>`);
+  $('#cwCopy').onclick = async () => { try { await navigator.clipboard.writeText(code); toast('Skript kopiert'); } catch (e) { const ta = $('#cwCode'); ta.focus(); ta.select(); try { document.execCommand('copy'); toast('Skript kopiert'); } catch (x) { toast('Bitte das Feld lange drücken und kopieren'); } } };
+  $('#cwPaste').onclick = async () => { try { const t = await navigator.clipboard.readText(); if (t) $('#cwUrl').value = t.trim(); } catch (e) { $('#cwUrl').focus(); toast('Lange ins Feld tippen und „Einfügen“ wählen'); } };
+  if ($('#cwX')) $('#cwX').onclick = closeSheet;
+  if ($('#cwOff')) $('#cwOff').onclick = () => { CALW = null; LS.set('calw', null); calsChanged(); openCalw(false, { ok: true, t: 'Getrennt. Der Hub liest wieder nur die iCal-Adresse.' }); };
+  $('#cwGo').onclick = async () => {
+    const url = $('#cwUrl').value.trim();
+    if (!/^https:\/\/script\.google(usercontent)?\.com\/.+/.test(url)) return openCalw(fromTermin, { t: 'Bitte die Web-App-URL von script.google.com einfügen (endet auf /exec).' });
+    const tries = [CALW && CALW.url === url ? CALW.key : null, pend].filter(Boolean);
+    $('#cwGo').textContent = 'Prüfe …';
+    let err = null;
+    for (const key of tries) {
+      try {
+        const j = await calwCall({ a: 'list' }, { url, key });
+        CALW = { url, key }; LS.set('calw', CALW); LS.set('calw-pend', '');
+        calsChanged();
+        const col = famCol();
+        CALC = { ts: Date.now(), ev: (j.ev || []).map(x => calwEv(x, col, j.cal)).sort((a, b) => a.s - b.s), err: '' }; LS.set('calcache', CALC);
+        if (S.hub) renderHub();
+        return fromTermin ? (toast(`Verbunden mit „${j.cal}“`), openTermin()) : openCalw(false, { ok: true, t: `Verbunden mit Kalender „${j.cal}“ · ${j.ev ? j.ev.length : 0} Termine in den nächsten zwei Wochen.` });
+      } catch (e) { err = e; }
+    }
+    openCalw(fromTermin, { t: err && err.key ? 'Das Skript hat einen anderen Schlüssel. Bitte das Skript hier neu kopieren, ersetzen und als neue Version bereitstellen.' : err && err.bad ? 'Die Adresse antwortet nicht wie erwartet. Ist die Bereitstellung als Web-App mit Zugriff „Jeder“ eingestellt?' : 'Keine Verbindung zur Brücke. Adresse und Netz prüfen.' });
+    $('#cwUrl').value = url;
   };
 }
 
@@ -1404,7 +1619,7 @@ function renderHub() {
   <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : esc(dayLong(t0))}</div></div>
       <div class="t-ring">${ring(pct, 64, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
     <div class="t-list">${tl}</div>
-    <div class="t-add">${canListen() ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill" id="hubGem" aria-label="Gemini öffnen">${I.spark(20)}<span>Gemini</span></button><button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button><button class="pill" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div></div>
+    <div class="t-add">${canListen() ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill" id="hubTerm" data-termin="1" aria-label="Termin eintragen">${I.kalender(20)}<span>Termin</span></button><button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button><button class="pill" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div></div>
   <div class="tile cw ${w ? 'wx-' + (w.day ? wxKind(w.code) : 'night') : 'wx-cloud'}">
     <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div></div>
       ${w ? `<div class="cw-now">${wxIcon(w.code, w.day, 58)}<div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${deg(w.max)} / ${deg(w.min)}</div></div></div>` : ''}</div>
@@ -1553,7 +1768,7 @@ function endShop() {
 
 // ---------- Schnelleingabe ----------
 const RE_REC = /\b(jeden|jede|jedes|alle\s+\d+\s+\w+|täglich|wöchentlich|monatlich|werktags)\b.*$/i;
-const RE_DATE = /\b(?:bis\s+)?(?:am\s+)?(heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|nächste\w*\s+woche|\d{1,2}\.\d{1,2}\.?(?:\d{2,4})?)(?:\s+(?:um\s+)?\d{1,2}(?:[:.]\d{2})?\s*(?:uhr)?)?\b|\bum\s+\d{1,2}(?:[:.]\d{2})?\s*(?:uhr)?\b/i;
+const RE_DATE = /(?<![\wäöüÄÖÜß])(?:bis\s+)?(?:am\s+)?(übermorgen|heute|morgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|nächste\w*\s+woche|\d{1,2}\.\d{1,2}\.?(?:\d{2,4})?)(?:\s+(?:um\s+)?\d{1,2}(?:[:.]\d{2})?\s*(?:uhr)?)?\b|\bum\s+\d{1,2}(?:[:.]\d{2})?\s*(?:uhr)?\b/i;
 function parseInput(text) {
   const tp = takePerson(text.trim());
   const r = parseInput2(tp.text);
@@ -1571,6 +1786,7 @@ function parseInput2(text) {
     const m = RE_DATE.exec(rest);
     if (m) { due = m[0].replace(/^bis\s+/i, '').trim(); rest = (rest.slice(0, m.index) + rest.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim(); }
   }
+  rest = rest.replace(/[\s.,;:–-]+$/, '').trim();
   const buy = /\s+(kaufen|besorgen|mitbringen|holen)$/i.exec(rest);
   if (buy && (!area || area === 'einkauf')) { rest = rest.slice(0, buy.index); area = 'einkauf'; }
   if (!area && TASKVERB.test(rest)) area = due && /\bum\s+\d|\d\s*uhr/i.test(due) ? 'termin' : 'aufgabe';
@@ -1588,6 +1804,7 @@ function saveParsed(p) {
   if (!p.text) return;
   const title = p.text.charAt(0).toUpperCase() + p.text.slice(1);
   if (p.area === 'einkauf') { addEinkauf(p.text); return; }
+  if (p.area === 'termin' && CALW) { termFromParsed(p); return; }
   const body = { content: title, project_id: S.cfg.haushalt, section_id: p.area === 'putzplan' ? sec('Putzplan') : sec('Aufgaben'), labels: (p.area === 'termin' ? ['termin'] : []).concat(p.person ? [p.person] : []) };
   if (p.due) { body.due_string = p.due; body.due_lang = 'de'; }
   addTask(body);
@@ -1880,7 +2097,7 @@ document.addEventListener('click', e => {
   if (t.closest('#hubAdd')) return openAdd('');
   if (t.closest('#hubMic')) return listen('hub');
   if (t.closest('#hubGear')) return openSettings();
-  if (t.closest('#hubGem')) { vib(10); if (!(AND && AND.openGemini && AND.openGemini())) window.open('https://gemini.google.com/app', '_blank', 'noopener'); return; }
+  if (t.closest('[data-termin]')) { vib(10); return openTermin(); }
   const sk = t.closest('[data-sky]'); if (sk) { SKY.sel = sk.dataset.sky; SKY.selTs = Date.now(); vib(10); const f = skyFocus(); paintSky(); if (f) skyRoute(f).then(paintSky); return; }
   const tq = t.closest('[data-tmq]'); if (tq) return addTimer(+tq.dataset.tmq * 60, tq.dataset.tmq === '1' ? '1 Minute' : tq.dataset.tmq + ' Minuten');
   if (t.closest('[data-tmc]')) return openTimer();
@@ -2038,6 +2255,7 @@ window.onSpeech = text => {
     if (tmr) return addTimer(tmr.sec, tmr.name);
     // Tablet-Hub: Gesagtes direkt speichern, mit Rückgängig
     const p = parseInput(text);
+    if (p.area === 'termin' && CALW) return termFromParsed(p);
     const before = S.tasks.length;
     saveParsed(p);
     const neu = S.tasks.slice(before);
