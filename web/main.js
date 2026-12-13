@@ -610,9 +610,45 @@ function http(url, opt = {}) {
 const getJSON = (url, opt) => http(url, opt).then(t => JSON.parse(t));
 function km(a, b, c, d) { const R = 6371, x = (d - b) * Math.PI / 180 * Math.cos((a + c) * Math.PI / 360), y = (c - a) * Math.PI / 180; return R * Math.sqrt(x * x + y * y); }
 function nearAp(lat, lon) { let best = null, bd = 1e9; for (const k in APS) { const d = km(lat, lon, APS[k][0], APS[k][1]); if (d < bd) { bd = d; best = k; } } return { ap: best, d: bd }; }
+// SCA-Sammeldienst (Cloudflare Worker aus dem Projekt SCA Fleet Monitor): kennt jeden Jet seit 1.1.2026,
+// auch mit ausgeschaltetem Transponder. Schlüssel bleibt nur auf diesem Gerät (nicht über Todoist geteilt).
+const FM_DEF = { url: 'https://sca-fleet-monitor.kunza1986.workers.dev', key: '' };
+const fmCfg = () => Object.assign({}, FM_DEF, LS.get('fm', {}));
+let flSrc = '', fmErr = '', fmPoll = 0;
+const apAdd = k => { if (k && !APS[k] && typeof AIRPORTS !== 'undefined' && AIRPORTS[k]) APS[k] = AIRPORTS[k].slice(0, 2); return !!(k && APS[k]); };
+function fmHost(u) { try { return new URL(u).host; } catch (e) { return ''; } }
+async function fmStatus(c) {
+  c = c || fmCfg();
+  if (AND && AND.allowHost) AND.allowHost(fmHost(c.url));
+  return getJSON(c.url.replace(/\/+$/, '') + '/api/status', { headers: { Authorization: 'Bearer ' + c.key } });
+}
+function fmApply(j) {
+  const now_ = Date.now(), next = {};
+  for (const t of (j.tails || [])) {
+    if (!FLEET.includes(t.reg) || t.lat == null) continue;
+    const f = t.flight;
+    [t.ap, f && f.org, f && f.dst].forEach(apAdd);
+    next[t.reg] = { hex: t.hex || FLEET_HEX[t.reg] || '', lat: t.lat, lon: t.lon, alt: +t.alt || 0, gs: +t.gs || 0, vr: +t.vr || 0, trk: +t.trk || 0, cs: t.cs || '', ts: +t.ts || 0,
+      ground: !!t.ground && !f, ap: t.ap || '', since: +t.since || +t.ts || 0,
+      org: f ? f.org || '' : '', dst: f ? f.dst || '' : '', dstSrc: f ? f.dstSrc || '' : '', dep: f ? +f.off || 0 : 0, eta: f ? +f.eta || 0 : 0,
+      flown: f ? (+f.dist || 0) * 1.852 : 0, fm: true };
+  }
+  FL = next; fmPoll = +j.lastPoll || now_;
+}
 async function loadFleet(force) {
   if (flBusy || (!force && Date.now() - flTs < 50000)) return;
   flBusy = true; flTs = Date.now();
+  if (fmCfg().key) {
+    try {
+      fmApply(await fmStatus());
+      flSrc = 'fm'; fmErr = ''; flErr = '';
+      if (Date.now() - fmPoll > 15 * 60000) flErr = 'Sammeldienst seit ' + hm(new Date(fmPoll)) + ' ohne neue Daten';
+      LS.set('fleet', FL); flBusy = false;
+      if (S.hub) renderHub();
+      return;
+    } catch (e) { fmErr = e.status === 401 ? 'Schlüssel passt nicht' : 'nicht erreichbar'; }
+  }
+  flSrc = 'adsb';
   try {
     const j = await getJSON('https://api.adsb.lol/v2/type/C56X');
     const now_ = Date.now();
@@ -734,8 +770,10 @@ function fleetState(reg) {
       const flown = total ? Math.max(0, total - rest) : f.flown;
       o.pct = total ? Math.min(.99, Math.max(.01, flown / (flown + rest))) : (f.flown ? Math.min(.99, f.flown / (f.flown + rest)) : null);
       o.eta = f.gs > 60 ? new Date(Date.now() + (rest / (f.gs * 1.852)) * 3600000 + (f.alt > 10000 ? 6 * 60000 : 0)) : null;
+      if (f.eta && f.eta > Date.now()) o.eta = new Date(f.eta);
       o.rest = rest;
     }
+    else if (f.eta && f.eta > Date.now()) o.eta = new Date(f.eta);
     return o;
   }
   // nicht mehr gesehen: wenn tief bei einem Flughafen, dort gelandet
@@ -805,7 +843,7 @@ function fleetTile() {
   const cnt = air.length ? `${air.length} in der Luft` : nGnd === FLEET.length ? 'alle am Boden' : nGnd ? `${nGnd} am Boden` : 'warte auf Daten';
   return `<div class="tile fleet"><div class="fl-mapbox">${fleetMap(380, 110, true)}<div class="fl-head"><div class="t-h">SCA-Flotte</div><div class="fl-cnt">${cnt}</div></div></div>
     <div class="fl-cards">${cards}${gnd ? `<div class="fg">${gnd}</div>` : ''}</div>
-    ${flErr ? `<div class="fl-foot">${esc(flErr)}</div>` : ''}</div>`;
+    ${flErr || fmErr ? `<div class="fl-foot">${esc([fmErr ? 'Sammeldienst ' + fmErr + ' · Ersatz adsb.lol' : '', flErr].filter(Boolean).join(' · '))}</div>` : ''}</div>`;
 }
 const PLANE_MINI = `<svg width="16" height="16" viewBox="-14 -14 28 28"><path transform="rotate(90)" d="M0-13 C1.4-13 2-11 2-9 V-3 L12 3 V6 L2 3 V9 L5 11.5 V13.5 L0 12 L-5 13.5 V11.5 L-2 9 V3 L-12 6 V3 L-2-3 V-9 C-2-11-1.4-13 0-13Z" fill="#fff"/></svg>`;
 const dur = ms => { const m = Math.round(ms / 60000); return m >= 60 ? Math.floor(m / 60) + ':' + pad(m % 60) + ' h' : m + ' min'; };
@@ -1445,6 +1483,7 @@ function openSettings() {
       <button class="set-r" id="sHub"><div class="grow"><b>Als Hub anzeigen</b><small>Großansicht für ein aufgestelltes Tablet, Bildschirm bleibt an</small></div><span class="sw ${S.hub ? 'on' : ''}"><i></i></span></button>
       <div class="set-r"><div class="grow"><b>Nachtruhe</b><small>${scr().mode === 'off' ? 'Bildschirm geht aus, morgens wieder an' : 'Nur gedimmte Uhr, Bildschirm bleibt an'}</small></div><div class="seg mini">${[['off', 'Bildschirm aus'], ['dim', 'Nur dimmen']].map(([k, n]) => `<button class="chip ${scr().mode === k ? 'on' : ''}" data-scrmode="${k}">${n}</button>`).join('')}</div></div>
       <div class="set-r"><div class="grow"><b>Von – bis</b></div><input type="time" id="scrOff" class="tm-in" value="${esc(scr().off)}"><span style="color:var(--muted)">–</span><input type="time" id="scrOn" class="tm-in" value="${esc(scr().on)}"></div>
+      <button class="set-r" id="sFm"><div class="grow"><b>SCA-Flotte</b><small>${fmCfg().key ? (fmErr ? 'Sammeldienst ' + esc(fmErr) : 'Mit SCA-Sammeldienst verbunden') : 'Nur adsb.lol, letzter Standort bis 7 Tage'}</small></div><span class="chev">›</span></button>
       <button class="set-r" id="sCal"><div class="grow"><b>Familienkalender</b><small>${CALS.length ? esc(CALS.map(c => c.name).join(', ')) : 'Google-Kalender verbinden'}</small></div><span class="chev">›</span></button>
       <div class="set-r"><div class="grow"><b>Wetter-Ort</b></div><div class="inp mini"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo" aria-label="Übernehmen">${I.send(18)}</button></div></div>
     </div></div>
@@ -1472,9 +1511,40 @@ function openSettings() {
   $('#sWxGo').onclick = wxSet;
   $('#sWx').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wxSet(); } });
   $('#sCal').onclick = openCals;
+  $('#sFm').onclick = openFm;
   const scrSave = () => { const c = scr(); c.off = $('#scrOff').value || c.off; c.on = $('#scrOn').value || c.on; LS.set('scr', c); nightDark = null; applyScreenPlan(); renderNight(); };
   $('#scrOff').onchange = scrSave; $('#scrOn').onchange = scrSave;
   $$('[data-scrmode]').forEach(b => b.onclick = () => { const c = scr(); c.mode = b.dataset.scrmode; LS.set('scr', c); nightDark = null; applyScreenPlan(); openSettings(); renderNight(); });
+}
+function openFm(msg) {
+  const c = fmCfg();
+  sheet(`<h2>SCA-Flotte</h2>
+    <p class="note">Mit dem Sammeldienst aus dem SCA Fleet Monitor zeigt die Flotten-Kachel jeden Jet, auch wenn er gerade nicht fliegt: der letzte Landeort aus dem Flugbuch seit 1.1.2026, dazu Ziel und Ankunftszeit laufender Flüge.</p>
+    <div class="set-g"><div class="set-card">
+      <div class="set-r"><div class="grow"><b>Adresse</b><div class="inp" style="margin-top:8px"><input id="fmUrl" value="${esc(c.url)}" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></div></div></div>
+      <div class="set-r"><div class="grow"><b>Zugangsschlüssel</b><small>Derselbe wie in der Fleet-Monitor-App (APP_TOKEN). Bleibt nur auf diesem Gerät.</small><div class="inp" style="margin-top:8px"><input id="fmKey" type="password" value="${esc(c.key)}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Schlüssel einfügen"><button class="go" id="fmPaste" style="width:auto;padding:0 16px;border-radius:12px">Einfügen</button></div></div></div>
+    </div></div>
+    ${msg ? `<p class="note" style="color:${msg.ok ? 'var(--ok, #2E7D4F)' : '#B3542F'}">${esc(msg.t)}</p>` : ''}
+    <div class="btnrow">${c.key ? '<button class="pill" id="fmOff">Trennen</button>' : ''}<button class="pill pri" id="fmGo">Verbinden</button></div>`);
+  $('#fmPaste').onclick = async () => { try { const t = await navigator.clipboard.readText(); if (t) $('#fmKey').value = t.trim(); } catch (e) { $('#fmKey').focus(); toast('Lange ins Feld tippen und „Einfügen“ wählen'); } };
+  if ($('#fmOff')) $('#fmOff').onclick = () => { LS.set('fm', { url: c.url, key: '' }); fmErr = ''; FL = {}; LS.set('fleet', FL); LS.set('fleet-ht', {}); loadFleet(true); openFm({ ok: true, t: 'Getrennt. Die Kachel nutzt wieder adsb.lol.' }); };
+  $('#fmGo').onclick = async () => {
+    const n = { url: $('#fmUrl').value.trim().replace(/\/+$/, '') || FM_DEF.url, key: $('#fmKey').value.trim() };
+    if (!/^https:\/\//.test(n.url)) return openFm({ t: 'Die Adresse muss mit https:// beginnen.' });
+    if (n.key.length < 8) return openFm({ t: 'Bitte den Zugangsschlüssel eintragen.' });
+    $('#fmGo').textContent = 'Prüfe …';
+    try {
+      const j = await fmStatus(n);
+      LS.set('fm', n); fmApply(j); flSrc = 'fm'; fmErr = ''; flErr = ''; LS.set('fleet', FL); flTs = Date.now();
+      const k = (j.tails || []).filter(t => t.lat != null).length;
+      openFm({ ok: true, t: `Verbunden: ${k} von ${FLEET.length} Jets mit Standort${j.lastPoll ? ', Stand ' + hm(new Date(+j.lastPoll)) + ' Uhr' : ''}.` });
+      if (S.hub) renderHub();
+    } catch (e) {
+      LS.set('fm', { url: n.url, key: c.key });
+      openFm({ t: e.status === 401 ? 'Der Sammeldienst kennt diesen Schlüssel nicht.' : 'Sammeldienst nicht erreichbar. Adresse und Netz prüfen.' });
+      const k2 = $('#fmKey'); if (k2) k2.value = n.key;
+    }
+  };
 }
 let outArmed = 0;
 function confirmOut() { if (Date.now() - outArmed < 4000) return true; outArmed = Date.now(); toast('Zum Abmelden noch einmal tippen'); return false; }
