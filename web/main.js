@@ -243,6 +243,8 @@ function addTask(body, extra) {
   return t;
 }
 function closeTask(t, label) {
+  const inHub = S.hub && hubList().includes(t), who = personOf(t);
+  const row = inHub ? $(`#hub [data-ck="${t.id}"]`) : null, at = row ? (row.closest('.it') || row).getBoundingClientRect() : null;
   S.tasks = S.tasks.filter(x => x !== t);
   if (S.done.day !== today()) S.done = { day: today(), items: [] };
   S.done.items.unshift({ id: t.id, content: t.content, project_id: t.project_id, section_id: t.section_id, labels: t.labels, due: t.due, description: t.description });
@@ -252,6 +254,7 @@ function closeTask(t, label) {
   vib(12);
   render();
   snack(label || `„${t.content}“ erledigt`, 'Rückgängig', () => reopenTask(t.id));
+  if (inHub && !hubList().some(x => personOf(x) === who)) setTimeout(() => celebrate(who, at), 120);
 }
 function reopenTask(id) {
   const i = S.done.items.findIndex(x => x.id === id);
@@ -380,7 +383,7 @@ function muellCard(big) {
   const when = p.day === today() ? 'Heute' : 'Morgen';
   return `<div class="card row-card mcard"><div class="bins">${p.bins.map(binHTML).join('')}</div>
     <div class="grow"><h3>${p.day === today() ? 'Heute Abfuhr' : 'Heute Abend raus'}</h3><div class="line">${esc(names)}</div></div>
-    <button class="pill sm" data-muell="${esc(p.day)}">Erledigt</button></div>`;
+    <button class="pill sm" data-muell="${esc(p.day)}">Rausgestellt</button></div>`;
 }
 function waescheCards() {
   return S.tasks.filter(isWaesche).map(t => {
@@ -1400,14 +1403,22 @@ function calTile() {
   if (!CALS.length && !CALW) return `<div class="tile cal"><div class="t-h">Kalender</div><div class="cal-empty"><p>Google-Kalender verbinden: geheime iCal-Adresse in den Einstellungen eintragen.</p><button class="pill" data-open-settings="cal">Kalender verbinden</button></div></div>`;
   const t0 = new Date(now()); t0.setHours(0, 0, 0, 0);
   const evs = CALC.ev.filter(e => e.e > Date.now()).slice(0, 5);
-  let h = '', lastDay = '';
+  let h = '', lastDay = '', nowDone = false;
+  const nT = Date.now(), todayS = ymd(t0);
+  const nowLine = () => `<div class="cal-now" aria-label="Jetzt ${hm(now())}"><span>${hm(now())}</span><i></i></div>`;
   for (const e of evs) {
     const d = new Date(e.s), day = ymd(d < t0 ? t0 : d), rd = relDay(day);
     const dl = rd === 'heute' ? 'Heute' : rd === 'morgen' ? 'Morgen' : dayShort(day).replace(', ', ' ');
-    const live = !e.allDay && e.s <= Date.now() && e.e > Date.now();
-    h += `<div class="cal-r ${live ? 'live' : ''} ${day === lastDay ? 'same' : ''} ${e.pend ? 'pend' : ''}" style="--cc:${e.col}"><span class="cal-dl">${day === lastDay ? '' : esc(dl)}</span><span class="cal-t">${live ? 'jetzt' : e.allDay ? 'ganzt.' : hm(d)}</span><b>${esc(e.t)}</b></div>`;
+    const live = !e.allDay && e.s <= nT && e.e > nT;
+    // Jetzt-Linie vor dem ersten noch kommenden Termin von heute (laufende und ganztägige stehen darüber)
+    if (!nowDone && day === todayS && !e.allDay && e.s > nT) { h += nowLine(); nowDone = true; }
+    if (!nowDone && day !== todayS && lastDay === todayS) { h += nowLine(); nowDone = true; }
+    const mins = Math.round((e.s - nT) / 60000);
+    const soon = !e.allDay && day === todayS && mins > 0 && mins <= 180 ? `<em>${mins < 60 ? 'in ' + mins + ' Min.' : 'in ' + Math.floor(mins / 60) + ' Std.' + (mins % 60 >= 10 ? ' ' + (mins % 60) + ' Min.' : '')}</em>` : '';
+    h += `<div class="cal-r ${live ? 'live' : ''} ${day === lastDay ? 'same' : ''} ${e.pend ? 'pend' : ''}" style="--cc:${e.col}"><span class="cal-dl">${day === lastDay ? '' : esc(dl)}</span><span class="cal-t">${live ? 'läuft' : e.allDay ? 'ganztags' : hm(d)}</span><b><span class="ct">${esc(e.t)}</span>${soon}</b></div>`;
     lastDay = day;
   }
+  if (!nowDone && lastDay === todayS) h += nowLine();
   return `<div class="tile cal"><div class="cal-head"><div class="t-h">Kalender</div><button class="cal-add" data-termin="1" aria-label="Termin eintragen">${I.plus(16)} Termin</button></div><div class="cal-list">${h || '<p class="cal-none">Keine Termine in den nächsten zwei Wochen.</p>'}</div>${CALC.err ? `<div class="cal-err">${esc(CALC.err)}</div>` : `<div class="cal-foot">${(CALS.length ? CALS : [{ name: 'Familie', color: famCol() }]).map(c => `<i style="background:${c.color}"></i>${esc(c.name)}`).join(' ')}${CALC.ts ? ' · ' + hm(new Date(CALC.ts)) : ''}</div>`}</div>`;
 }
 
@@ -1700,6 +1711,115 @@ function ring(pct, sz, col) {
 const bigBin = b => `<svg class="bbin" width="46" height="62" viewBox="0 0 46 62"><rect x="3" y="6" width="40" height="7" rx="3" fill="var(--${b[0]})"/><path d="M6 15h34l-3 41a4 4 0 0 1-4 4H13a4 4 0 0 1-4-4z" fill="var(--${b[0]})"/><path d="M15 22v30M23 22v30M31 22v30" stroke="rgba(255,255,255,.28)" stroke-width="2.4" stroke-linecap="round"/><rect x="17" y="2" width="12" height="5" rx="2" fill="var(--${b[0]})"/></svg>`;
 function greet() { const h = now().getHours(); return h < 5 ? 'Gute Nacht' : h < 11 ? 'Guten Morgen' : h < 17 ? 'Schönen Tag' : h < 22 ? 'Guten Abend' : 'Gute Nacht'; }
 
+// ---------- Lebendiger Himmel (Uhr-Kachel und Ruhemodus) ----------
+// Phase aus Sonnenauf- und -untergang, Wetter aus Open-Meteo; Bewegung läuft zeitbasiert weiter, auch wenn neu gezeichnet wird
+function skyPhase() {
+  const n = now().getTime();
+  let rise = null, set = null;
+  try { const d = WX.d, i = Math.max(0, d.daily.time.indexOf(today())); rise = new Date(d.daily.sunrise[i]).getTime(); set = new Date(d.daily.sunset[i]).getTime(); } catch (e) { }
+  if (!rise || !set || isNaN(rise) || isNaN(set)) { const h = now().getHours(); return h < 7 || h >= 18 ? 'night' : h < 8 ? 'dawn' : h >= 16 ? 'dusk' : 'day'; }
+  const M = 50 * 60000;
+  if (n < rise - M || n > set + M) return 'night';
+  if (n < rise + M) return 'dawn';
+  if (n > set - M) return 'dusk';
+  return 'day';
+}
+function sunInfo() {
+  try {
+    const d = WX.d, i = Math.max(0, d.daily.time.indexOf(today())), n = now().getTime();
+    const rise = new Date(d.daily.sunrise[i]), set = new Date(d.daily.sunset[i]);
+    if (n < rise.getTime()) return `Sonnenaufgang ${hm(rise)}`;
+    if (n < set.getTime()) return `Sonnenuntergang ${hm(set)}`;
+    const r2 = d.daily.sunrise[i + 1]; return r2 ? `Sonnenaufgang morgen ${hm(new Date(r2))}` : '';
+  } catch (e) { return ''; }
+}
+function skyClass(w) {
+  const ph = skyPhase(), k = w ? wxKind(w.code) : 'cloud';
+  const wet = k === 'rain' || k === 'storm' ? 'rain' : k === 'snow' ? 'snow' : k === 'fog' ? 'fog' : k === 'cloud' ? 'cloud' : k === 'partly' ? 'partly' : 'clear';
+  return { ph, wet, cls: `sky-${ph} wet-${wet}` };
+}
+// Teilchen: Regen, Schnee, Sterne, Wolken – feste Positionen, Phase aus der Uhrzeit (kein Springen beim Neuzeichnen)
+function skyFx(w, dense) {
+  const { ph, wet } = skyClass(w), t = Date.now() / 1000;
+  const rnd = i => { const x = Math.sin(i * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
+  const del = (i, dur) => `-${((t + rnd(i + 7) * dur) % dur).toFixed(2)}s`;
+  let h = '';
+  if (ph === 'night' && (wet === 'clear' || wet === 'partly')) for (let i = 0; i < (dense ? 70 : 28); i++) { const d = 3 + rnd(i + 3) * 3; h += `<i class="fx-star" style="left:${(rnd(i) * 100).toFixed(1)}%;top:${(rnd(i + 1) * 70).toFixed(1)}%;--s:${(1 + rnd(i + 2) * 1.6).toFixed(1)}px;animation-duration:${d.toFixed(1)}s;animation-delay:${del(i, d)}"></i>`; }
+  if (ph === 'day' && wet === 'clear') h += '<i class="fx-sun"></i>';
+  if ((ph === 'dawn' || ph === 'dusk') && (wet === 'clear' || wet === 'partly')) h += '<i class="fx-glow"></i>';
+  if (wet === 'partly' || wet === 'cloud') for (let i = 0; i < (wet === 'cloud' ? 4 : 2); i++) { const d = 70 + rnd(i + 30) * 50; h += `<i class="fx-cloud" style="top:${(8 + rnd(i + 31) * 45).toFixed(0)}%;--w:${(40 + rnd(i + 32) * 30).toFixed(0)}%;animation-duration:${d.toFixed(0)}s;animation-delay:${del(i + 30, d)}"></i>`; }
+  if (wet === 'rain') for (let i = 0; i < (dense ? 90 : 36); i++) { const d = .55 + rnd(i + 50) * .45; h += `<i class="fx-rain" style="left:${(rnd(i + 51) * 104 - 2).toFixed(1)}%;animation-duration:${d.toFixed(2)}s;animation-delay:${del(i + 50, d)};opacity:${(.25 + rnd(i + 52) * .45).toFixed(2)}"></i>`; }
+  if (wet === 'snow') for (let i = 0; i < (dense ? 80 : 30); i++) { const d = 7 + rnd(i + 70) * 6; h += `<i class="fx-snow" style="left:${(rnd(i + 71) * 100).toFixed(1)}%;--s:${(2.5 + rnd(i + 72) * 3.5).toFixed(1)}px;animation-duration:${d.toFixed(1)}s;animation-delay:${del(i + 70, d)}"></i>`; }
+  if (wet === 'fog') h += '<i class="fx-fog a"></i><i class="fx-fog b"></i>';
+  return `<div class="sky-fx" aria-hidden="true">${h}</div>`;
+}
+
+// ---------- Erfolgsmoment: jemand hat heute alles erledigt ----------
+function hubList() { const t0 = today(); return heuteDran().filter(x => !isTermin(x) || dueOf(x).date === t0).concat(undated()); }
+function celebrate(p, at) {
+  const P = PEOPLE.find(x => x[0] === p), name = P ? P[1] : '', col = P ? P[2] : '#1D4F91';
+  const all = !hubList().length;
+  const msg = all ? 'Alles erledigt für heute!' : `${name} hat alles geschafft!`;
+  const x0 = at ? at.left + Math.min(at.width, 260) / 2 : innerWidth / 2, y0 = at ? at.top + at.height / 2 : innerHeight / 2;
+  const b = document.createElement('div'); b.className = 'cele-msg'; b.style.cssText = `left:${x0}px;top:${y0}px;--pc:${col}`; b.textContent = msg;
+  document.body.appendChild(b); setTimeout(() => b.remove(), 2600);
+  vib(60);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cv = document.createElement('canvas'); cv.className = 'cele-fx'; cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio;
+  document.body.appendChild(cv);
+  const g = cv.getContext('2d'); g.scale(devicePixelRatio, devicePixelRatio);
+  const cols = [col, col, '#1D4F91', '#F2C46F', '#FFFFFF', '#6FB7E8'];
+  const N = all ? 150 : 80, ps = [];
+  for (let i = 0; i < N; i++) { const a = -Math.PI / 2 + (Math.random() - .5) * Math.PI * (all ? 1.5 : 1.1), v = (all ? 9 : 7) + Math.random() * 7; ps.push({ x: x0, y: y0, vx: Math.cos(a) * v, vy: Math.sin(a) * v, r: Math.random() * 6.28, vr: (Math.random() - .5) * .4, w: 5 + Math.random() * 6, h: 3 + Math.random() * 4, c: cols[i % cols.length], round: Math.random() < .3 }); }
+  const t0 = performance.now(), T = all ? 2200 : 1700;
+  (function step(ts) {
+    const k = (ts - t0) / T; g.clearRect(0, 0, innerWidth, innerHeight);
+    if (k >= 1) { cv.remove(); return; }
+    for (const q2 of ps) {
+      q2.vy += .32; q2.vx *= .985; q2.vy *= .985; q2.x += q2.vx; q2.y += q2.vy; q2.r += q2.vr;
+      g.save(); g.globalAlpha = Math.min(1, 1.6 - k * 1.6); g.translate(q2.x, q2.y); g.rotate(q2.r); g.fillStyle = q2.c;
+      if (q2.round) { g.beginPath(); g.arc(0, 0, q2.h * .7, 0, 6.28); g.fill(); } else g.fillRect(-q2.w / 2, -q2.h / 2, q2.w, q2.h);
+      g.restore();
+    }
+    requestAnimationFrame(step);
+  })(t0);
+}
+
+// ---------- Ruhemodus: nach einer Weile ohne Berührung eine große, ruhige Ansicht ----------
+const AMB_DEF = 5; // Minuten, 0 = aus
+const ambMin = () => { const v = LS.get('amb', AMB_DEF); return typeof v === 'number' ? v : AMB_DEF; };
+let lastTouch = Date.now(), ambOn = false;
+['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { lastTouch = Date.now(); if (ambOn) ambHide(); }, { capture: true, passive: true }));
+function ambBlocked() { return !S.hub || nightDark || S.cook.open || $('#ov').classList.contains('on') || ($('#alarm') && $('#alarm').classList.contains('on')) || ($('#night') && $('#night').classList.contains('on')); }
+function ambCheck() {
+  const m = ambMin();
+  if (ambOn && ambBlocked()) return ambHide();
+  if (!ambOn && m > 0 && !ambBlocked() && Date.now() - lastTouch > m * 60000) ambShow();
+  else if (ambOn) ambPaint();
+}
+function ambShow() { ambOn = true; let el = $('#amb'); if (!el) { el = document.createElement('div'); el.id = 'amb'; document.body.appendChild(el); } ambPaint(); requestAnimationFrame(() => el.classList.add('on')); }
+function ambHide() { ambOn = false; const el = $('#amb'); if (el) { el.classList.remove('on'); setTimeout(() => { if (!ambOn && el.parentNode) el.remove(); }, 450); } }
+function ambPaint() {
+  const el = $('#amb'); if (!el) return;
+  const w = wxNow(), sc = skyClass(w), d = now(), t0 = today();
+  const chips = [];
+  for (const t of TIMERS) chips.push(`<div class="am-c tm"><span>${esc(t.name)}</span><b data-tml="${t.id}">${fmtLeft(t.end - Date.now())}</b></div>`);
+  const ev = CALC.ev.find(e => e.e > Date.now());
+  if (ev) { const day = ymd(new Date(ev.s)), rd = relDay(day); chips.push(`<div class="am-c"><span>${ev.s <= Date.now() ? 'Jetzt' : rd === 'heute' ? (ev.allDay ? 'Heute' : 'Heute ' + hm(new Date(ev.s))) : rd === 'morgen' ? 'Morgen' + (ev.allDay ? '' : ' ' + hm(new Date(ev.s))) : dayShort(day).replace(', ', ' ')}</span><b>${esc(ev.t)}</b></div>`); }
+  const p = nextPickup();
+  if (p && p.day <= addDays(t0, 1)) chips.push(`<div class="am-c am-bin"><span>${p.day === t0 ? 'Heute Müllabfuhr' : 'Heute Abend raus'}</span><b>${esc(joinDe(p.bins.map(b => b[1])))}</b></div>`);
+  const open = hubList().length;
+  if (open) chips.push(`<div class="am-c"><span>Heute noch</span><b>${open} ${open === 1 ? 'Aufgabe' : 'Aufgaben'}</b></div>`);
+  const shift = Math.round(Math.sin(d.getMinutes() / 60 * 6.28) * 18), shiftY = Math.round(Math.cos(d.getMinutes() / 60 * 6.28) * 12); // gegen Einbrennen
+  el.className = (el.classList.contains('on') ? 'on ' : '') + sc.cls;
+  el.innerHTML = `${skyFx(w, true)}<div class="am-in" style="transform:translate(${shift}px,${shiftY}px)">
+    <div class="am-clock">${hm(d)}</div><div class="am-date">${esc(dayLong(t0))}</div>
+    ${w ? `<div class="am-wx">${wxIcon(w.code, w.day, 54)}<b>${deg(w.temp)}</b><span>${esc(WXT[w.code] || '')} · ${deg(w.max)} / ${deg(w.min)}</span></div>` : ''}
+    ${chips.length ? `<div class="am-chips">${chips.join('')}</div>` : ''}</div>
+    <div class="am-hint">Zum Öffnen tippen</div>`;
+}
+setInterval(ambCheck, 10000);
+
 function renderHub() {
   const d = now(), t0 = today();
   loadWeather(); loadCompleted();
@@ -1733,7 +1853,7 @@ function renderHub() {
     const days = Math.round((new Date(p.day + 'T12:00') - new Date(t0 + 'T12:00')) / 86400000);
     muell = `<div class="tile muell ${soon ? 'alert' : ''}"><div class="m-main"><div class="t-h">Müllabfuhr</div><div class="m-row"><div class="bins-big">${p.bins.map(bigBin).join('')}</div>
       <div class="m-txt"><div class="m-when">${soon ? (p.day === t0 ? 'Heute' : 'Heute Abend raus') : days === 2 ? 'Übermorgen' : 'In ' + days + ' Tagen'}</div><div class="m-what">${esc(names)}${soon ? '' : ' · ' + esc(dayShort(p.day))}</div></div></div></div>
-      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Sind draußen</button>` : ''}</div>`;
+      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Rausgestellt</button>` : ''}</div>`;
   } else muell = `<div class="tile muell"><div class="m-main"><div class="t-h">Müllabfuhr</div><div class="m-what">Keine Termine eingetragen</div></div></div>`;
 
   const keep = {}; ['.t-list', '.fl-cards', '.cal-list'].forEach(k => { const el = $('#hub ' + k); if (el) keep[k] = el.scrollTop; });
@@ -1744,8 +1864,8 @@ function renderHub() {
       <div class="t-ring">${ring(pct, 64, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
     <div class="t-list">${tl}</div>
     <div class="t-add">${canListen() ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill" id="hubTerm" data-termin="1" aria-label="Termin eintragen">${I.kalender(20)}<span>Termin</span></button><button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button><button class="pill" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div></div>
-  <div class="tile cw ${w ? 'wx-' + (w.day ? wxKind(w.code) : 'night') : 'wx-cloud'}">
-    <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div></div>
+  <div class="tile cw ${skyClass(w).cls}">${skyFx(w, false)}
+    <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div>${w && sunInfo() ? `<div class="sun">${esc(sunInfo())}</div>` : ''}</div>
       ${w ? `<div class="cw-now">${wxIcon(w.code, w.day, 58)}<div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${deg(w.max)} / ${deg(w.min)}</div></div></div>` : ''}</div>
     ${w ? `<div class="wx-hours">${w.hours.slice(0, 3).map(h => `<div><span>${h.t}</span>${wxIcon(h.code, h.day, 28)}<b>${deg(h.temp)}</b></div>`).join('')}${w.tomorrow ? `<div class="wx-tm"><span>Morgen</span>${wxIcon(w.tomorrow.code, 1, 28)}<b>${deg(w.tomorrow.max)}</b></div>` : ''}</div>` : '<div class="wx-wait">Wetter wird geladen …</div>'}
 </div>
@@ -2063,6 +2183,7 @@ function openSettings() {
     </div></div>
     <div class="set-g"><div class="set-h">Tablet-Hub</div><div class="set-card">
       <button class="set-r" id="sHub"><div class="grow"><b>Als Hub anzeigen</b><small>Großansicht für ein aufgestelltes Tablet, Bildschirm bleibt an</small></div><span class="sw ${S.hub ? 'on' : ''}"><i></i></span></button>
+      <div class="set-r"><div class="grow"><b>Ruhemodus</b><small>${ambMin() ? `Nach ${ambMin()} Minuten ohne Berührung: große Uhr mit Himmel` : 'Aus'}</small></div><div class="seg mini">${[[0, 'Aus'], [2, '2 Min.'], [5, '5 Min.'], [10, '10 Min.']].map(([k, n]) => `<button class="chip ${ambMin() === k ? 'on' : ''}" data-amb="${k}">${n}</button>`).join('')}</div></div>
       <div class="set-r"><div class="grow"><b>Nachtruhe</b><small>${scr().mode === 'off' ? 'Bildschirm geht aus, morgens wieder an' : 'Nur gedimmte Uhr, Bildschirm bleibt an'}</small></div><div class="seg mini">${[['off', 'Bildschirm aus'], ['dim', 'Nur dimmen']].map(([k, n]) => `<button class="chip ${scr().mode === k ? 'on' : ''}" data-scrmode="${k}">${n}</button>`).join('')}</div></div>
       <div class="set-r"><div class="grow"><b>Von – bis</b></div><input type="time" id="scrOff" class="tm-in" value="${esc(scr().off)}"><span style="color:var(--muted)">–</span><input type="time" id="scrOn" class="tm-in" value="${esc(scr().on)}"></div>
       <button class="set-r" id="sCal"><div class="grow"><b>Familienkalender</b><small>${CALS.length ? esc(CALS.map(c => c.name).join(', ')) : 'Google-Kalender verbinden'}</small></div><span class="chev">›</span></button>
@@ -2094,6 +2215,7 @@ function openSettings() {
   $('#sCal').onclick = openCals;
   const scrSave = () => { const c = scr(); c.off = $('#scrOff').value || c.off; c.on = $('#scrOn').value || c.on; LS.set('scr', c); nightDark = null; applyScreenPlan(); renderNight(); };
   $('#scrOff').onchange = scrSave; $('#scrOn').onchange = scrSave;
+  $$('[data-amb]').forEach(b => b.onclick = () => { LS.set('amb', +b.dataset.amb); openSettings(); });
   $$('[data-scrmode]').forEach(b => b.onclick = () => { const c = scr(); c.mode = b.dataset.scrmode; LS.set('scr', c); nightDark = null; applyScreenPlan(); openSettings(); renderNight(); });
 }
 function openFm(msg) {
@@ -2196,7 +2318,7 @@ document.addEventListener('click', e => {
     return openTask(op.dataset.open);
   }
   const mu = t.closest('[data-muell]');
-  if (mu) { const ps = pickups().filter(p => p.day === mu.dataset.muell); ps.forEach(p => closeTask(p.t, 'Tonne abgehakt')); return; }
+  if (mu) { const ps = pickups().filter(p => p.day === mu.dataset.muell); ps.forEach(p => closeTask(p.t, 'Tonnen rausgestellt')); return; }
   const kl = t.closest('[data-kl]');
   if (kl) {
     const task = S.tasks.find(x => x.id === kl.dataset.id); if (!task) return;
