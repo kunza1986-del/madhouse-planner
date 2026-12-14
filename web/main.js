@@ -1087,13 +1087,37 @@ setInterval(() => {
 
 // ---------- Kochen: Rezeptseiten im Browserfenster der App (Bildschirm bleibt an) ----------
 const COOK_SITES = [
-  { n: 'Cookidoo', d: 'Thermomix-Rezepte', u: 'https://cookidoo.de/foundation/de-DE', m: 'Co', c: '#2E7D4F' },
-  { n: 'Chefkoch', d: 'Riesige Auswahl', u: 'https://www.chefkoch.de/', m: 'Ch', c: '#B7832F' },
-  { n: 'Rezeptwelt', d: 'Thermomix-Community', u: 'https://www.rezeptwelt.de/', m: 'Rw', c: '#2B8A9A' },
-  { n: 'Lecker', d: 'Alltagsküche', u: 'https://www.lecker.de/', m: 'Le', c: '#9C4F78' },
-  { n: 'Kitchen Stories', d: 'Mit Videos', u: 'https://www.kitchenstories.com/de', m: 'KS', c: '#1D4F91' },
-  { n: 'EAT SMARTER', d: 'Gesund kochen', u: 'https://eatsmarter.de/', m: 'ES', c: '#5B7A2E' },
+  { n: 'Cookidoo', d: 'Für Thermomix', u: 'https://cookidoo.de/foundation/de-DE', ic: 'topf' },
+  { n: 'Chefkoch', d: 'Riesige Auswahl', u: 'https://www.chefkoch.de/', ic: 'muetze' },
+  { n: 'Rezeptwelt', d: 'Thermomix-Fans', u: 'https://www.rezeptwelt.de/', ic: 'herz' },
+  { n: 'Lecker', d: 'Schnelle Küche', u: 'https://www.lecker.de/', ic: 'besteck' },
+  { n: 'Kitchen Stories', d: 'Mit Videos', u: 'https://www.kitchenstories.com/de', ic: 'video' },
+  { n: 'EAT SMARTER', d: 'Leicht und gesund', u: 'https://eatsmarter.de/', ic: 'blatt' },
 ];
+const CK_IC = {
+  topf: '<path d="M4 10h16v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-6Z"/><path d="M2.5 10h19M9 6.5c0-1 1-1.4 1-2.5M13 6.5c0-1 1-1.4 1-2.5"/>',
+  muetze: '<path d="M7 14a4 4 0 0 1-.6-7.9A5 5 0 0 1 12 3a5 5 0 0 1 5.6 3.1A4 4 0 0 1 17 14"/><path d="M7 14v5.5h10V14M7 17h10"/>',
+  herz: '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.6 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10Z"/>',
+  besteck: '<path d="M7 3v7M5 3v4.5a2 2 0 0 0 4 0V3M7 10v11M16.5 21V3c-2 1.4-3 4-3 7.5h3"/>',
+  video: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10.5 9.2 4.5 2.8-4.5 2.8Z"/>',
+  blatt: '<path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14Z"/><path d="M5 19 13 11"/>',
+};
+const ckIc = (k, sz) => `<svg viewBox="0 0 24 24" width="${sz}" height="${sz}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CK_IC[k]}</svg>`;
+// Was kochen wir heute? Nach Uhrzeit, Wetter, Wochentag und Jahreszeit
+function cookIdea() {
+  const d = new Date(now()), h = d.getHours(), m = d.getMonth(), wd = d.getDay();
+  const w = wxNow(), t = w && w.temp != null ? Math.round(w.temp) : null;
+  const advent = m === 11 && d.getDate() <= 24, cold = t != null && t <= 8, warm = t != null && t >= 24;
+  const pre = t != null ? `${t}° draußen. ` : '';
+  if (h < 10) return wd === 0 || wd === 6 ? { q: 'Wochenende! Wie wär’s mit einem Brunch?', i: ['Pfannkuchen', 'Rührei', 'Brötchen backen'] } : { q: 'Guten Morgen. Was gibt’s zum Frühstück?', i: ['Porridge', 'Rührei', 'Smoothie'] };
+  if (h >= 14 && h < 17) return { q: advent ? 'Advent. Zeit zum Plätzchenbacken?' : 'Lust auf Kaffee und Kuchen?', i: advent ? ['Plätzchen', 'Stollen', 'Lebkuchen'] : ['Rührkuchen', 'Waffeln', 'Muffins'] };
+  const meal = h < 14 ? 'Mittagessen' : 'Abendessen';
+  const q = pre + (cold ? `Etwas Warmes zum ${meal}?` : warm ? `Etwas Leichtes zum ${meal}?` : `Was gibt’s zum ${meal}?`);
+  const i = cold ? ['Eintopf', 'Auflauf', advent ? 'Gulasch' : 'Kürbissuppe'] : warm ? ['Salat', 'Grillen', 'Bowl'] : ['Pasta', 'Ofengemüse', 'Curry'];
+  if (wd === 5 || wd === 6) i[2] = 'Pizza';
+  if (wd === 0 && h >= 11 && h < 14) i[2] = 'Sonntagsbraten';
+  return { q, i };
+}
 const COOK_SEARCH = {
   chefkoch: ['Chefkoch', q => `https://www.chefkoch.de/rs/s0/${encodeURIComponent(q)}/Rezepte.html`],
   cookidoo: ['Cookidoo', q => `https://cookidoo.de/search/de-DE?query=${encodeURIComponent(q)}`],
@@ -1164,18 +1188,19 @@ function cookSearch(q) {
 function fitCook() {
   const t = $('#hub .cook'); if (!t) return;
   const bottom = t.getBoundingClientRect().bottom - parseFloat(getComputedStyle(t).paddingBottom || 0);
-  const rows = $$('#hub .ck-r');
-  for (let i = rows.length - 1; i >= 0; i--) if (rows[i].getBoundingClientRect().bottom > bottom + 1) rows[i].remove();
-  const box = $('#hub .ck-last'); if (box && !box.querySelector('.ck-r')) box.remove();
+  const r = $('#hub .ck-r'); if (r && r.getBoundingClientRect().bottom > bottom + 1) r.remove();
+  const sites = $$('#hub .ck-site');
+  for (let k = sites.length - 1; k >= 0; k--) if (sites[k].getBoundingClientRect().bottom > bottom + 1) sites[k].classList.add('cut');
 }
 function cookTile() {
-  const eng = LS.get('cook-eng', 'chefkoch');
-  const last = COOKH.slice(0, 3);
-  return `<div class="tile cook"><div class="ck-head"><div class="t-h">Kochen</div><div class="ck-eng" role="group" aria-label="Suchen bei">${Object.keys(COOK_SEARCH).map(k => `<button class="${eng === k ? 'on' : ''}" data-ckeng="${k}">${COOK_SEARCH[k][0]}</button>`).join('')}</div></div>
-    <div class="ck-s"><input id="ckQ" placeholder="Rezept suchen …" enterkeyhint="search" autocomplete="off" aria-label="Rezept suchen bei ${COOK_SEARCH[eng] ? COOK_SEARCH[eng][0] : 'Chefkoch'}"><button class="ck-go" data-ckgo="1" aria-label="Suchen">${I.send(18)}</button></div>
-    <div class="ck-g">${COOK_SITES.map(s2 => `<button class="ck-site" data-ckurl="${esc(s2.u)}" title="${esc(s2.d)}"><i style="--c:${s2.c}">${s2.m}</i><b>${esc(s2.n)}</b></button>`).join('')}</div>
-    ${last.length ? `<div class="ck-last"><div class="ck-lh">Zuletzt gekocht</div>${last.map(h => `<button class="ck-r" data-ckurl="${esc(h.u)}"><b>${esc(h.t)}</b><span>${esc(cookHost(h.u))}</span></button>`).join('')}</div>` : ''}
-    ${canCookInApp() ? '' : '<div class="ck-note">Öffnet im Browser. In der Android-App bleibt der Bildschirm an.</div>'}
+  const eng = LS.get('cook-eng', 'chefkoch'), idea = cookIdea(), last = COOKH[0];
+  return `<div class="tile cook">
+    <div class="ck-head"><div class="t-h">Kochen</div><div class="ck-eng" role="group" aria-label="Suchen bei"><span>Suche bei</span>${Object.keys(COOK_SEARCH).map(k => `<button class="${eng === k ? 'on' : ''}" data-ckeng="${k}" aria-pressed="${eng === k}">${COOK_SEARCH[k][0]}</button>`).join('')}</div></div>
+    <div class="ck-hero"><span class="ck-pot">${ckIc('topf', 26)}</span><h3>${esc(idea.q)}</h3></div>
+    <div class="ck-ideas">${idea.i.map(x => `<button data-ckq="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    <div class="ck-s"><input id="ckQ" placeholder="Oder selbst suchen …" enterkeyhint="search" autocomplete="off" aria-label="Rezept suchen">${canListen() ? `<button class="ck-mic" data-mic="ckQ" aria-label="Rezept sagen">${I.mic(20)}</button>` : ''}<button class="ck-go" data-ckgo="1" aria-label="Suchen">${I.send(18)}</button></div>
+    <div class="ck-sites">${COOK_SITES.map(x => `<button class="ck-site" data-ckurl="${esc(x.u)}"><span class="ck-ic">${ckIc(x.ic, 20)}</span><span class="ck-tx"><b>${esc(x.n)}</b><small>${esc(x.d)}</small></span></button>`).join('')}</div>
+    ${last ? `<button class="ck-r" data-ckurl="${esc(last.u)}"><span>Zuletzt</span><b>${esc(last.t)}</b></button>` : ''}
   </div>`;
 }
 
@@ -2153,6 +2178,7 @@ document.addEventListener('click', e => {
   const cku = t.closest('[data-ckurl]'); if (cku) { vib(10); return kochOpen(cku.dataset.ckurl); }
   if (t.closest('[data-ckcont]')) { vib(10); return kochOpen(''); }
   const cke = t.closest('[data-ckeng]'); if (cke) { LS.set('cook-eng', cke.dataset.ckeng); $$('[data-ckeng]').forEach(b => b.classList.toggle('on', b === cke)); const q = $('#ckQ'); if (q && q.value.trim()) return cookSearch(q.value); return; }
+  const ckq = t.closest('[data-ckq]'); if (ckq) { vib(10); return cookSearch(ckq.dataset.ckq); }
   if (t.closest('[data-ckgo]')) { const q = $('#ckQ'); if (q && q.value.trim()) return cookSearch(q.value); if (q) q.focus(); return; }
   const g = t.closest('[data-go]'); if (g) return go(g.dataset.go);
   const ck = t.closest('[data-ck]');
@@ -2355,6 +2381,7 @@ function listen(target) {
 window.onSpeechFail = () => toast('Keine Spracherkennung gefunden. Bitte die Google-App installieren oder aktualisieren.');
 window.onSpeech = text => {
   if (!text) return;
+  if (micTarget === 'ckQ') { const q = $('#ckQ'); if (q) q.value = text; return cookSearch(text); }
   if (micTarget === 'hub') {
     const rz = /^\s*(rezepte?|koch(?:en)?|kochrezept)\s+(?:für\s+|mit\s+)?(.{2,})$/i.exec(text);
     if (rz && S.hub) return cookSearch(rz[2]);
