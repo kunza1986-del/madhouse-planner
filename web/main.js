@@ -381,9 +381,9 @@ function muellCard(big) {
   if (!p || p.day > addDays(today(), 1)) return '';
   const names = joinDe(p.bins.map(b => b[1]));
   const when = p.day === today() ? 'Heute' : 'Morgen';
-  return `<div class="card row-card mcard"><div class="bins">${p.bins.map(binHTML).join('')}</div>
+  return `<button class="card row-card mcard m-tap" data-muell="${esc(p.day)}" aria-label="${esc(names)} rausgestellt – abhaken"><div class="bins">${p.bins.map(binHTML).join('')}</div>
     <div class="grow"><h3>${p.day === today() ? 'Heute Abfuhr' : 'Heute Abend raus'}</h3><div class="line">${esc(names)}</div></div>
-    <button class="pill sm" data-muell="${esc(p.day)}">Rausgestellt</button></div>`;
+    <span class="m-check" aria-hidden="true">${I.check(22)}</span></button>`;
 }
 function waescheCards() {
   return S.tasks.filter(isWaesche).map(t => {
@@ -1851,9 +1851,9 @@ function renderHub() {
     const names = joinDe(p.bins.map(b => b[1]));
     const soon = p.day <= addDays(t0, 1);
     const days = Math.round((new Date(p.day + 'T12:00') - new Date(t0 + 'T12:00')) / 86400000);
-    muell = `<div class="tile muell ${soon ? 'alert' : ''}"><div class="m-main"><div class="t-h">Müllabfuhr</div><div class="m-row"><div class="bins-big">${p.bins.map(bigBin).join('')}</div>
+    muell = `<${soon ? 'button' : 'div'} class="tile muell ${soon ? 'alert m-tap' : ''}" ${soon ? `data-muell="${esc(p.day)}" aria-label="${esc(names)} rausgestellt – abhaken"` : ''}><div class="m-main"><div class="t-h">Müllabfuhr</div><div class="m-row"><div class="bins-big">${p.bins.map(bigBin).join('')}</div>
       <div class="m-txt"><div class="m-when">${soon ? (p.day === t0 ? 'Heute' : 'Heute Abend raus') : days === 2 ? 'Übermorgen' : 'In ' + days + ' Tagen'}</div><div class="m-what">${esc(names)}${soon ? '' : ' · ' + esc(dayShort(p.day))}</div></div></div></div>
-      ${soon ? `<button class="pill pri big" data-muell="${esc(p.day)}">Rausgestellt</button>` : ''}</div>`;
+      ${soon ? `<span class="m-check" aria-hidden="true">${I.check(26)}</span>` : ''}</${soon ? 'button' : 'div'}>`;
   } else muell = `<div class="tile muell"><div class="m-main"><div class="t-h">Müllabfuhr</div><div class="m-what">Keine Termine eingetragen</div></div></div>`;
 
   const keep = {}; ['.t-list', '.fl-cards', '.cal-list'].forEach(k => { const el = $('#hub ' + k); if (el) keep[k] = el.scrollTop; });
@@ -2318,7 +2318,13 @@ document.addEventListener('click', e => {
     return openTask(op.dataset.open);
   }
   const mu = t.closest('[data-muell]');
-  if (mu) { const ps = pickups().filter(p => p.day === mu.dataset.muell); ps.forEach(p => closeTask(p.t, 'Tonnen rausgestellt')); return; }
+  if (mu) {
+    if (mu.classList.contains('checked')) return;
+    const ps = pickups().filter(p => p.day === mu.dataset.muell);
+    mu.classList.add('checked'); vib(15);
+    setTimeout(() => ps.forEach(p => closeTask(p.t, 'Tonnen rausgestellt')), 450);
+    return;
+  }
   const kl = t.closest('[data-kl]');
   if (kl) {
     const task = S.tasks.find(x => x.id === kl.dataset.id); if (!task) return;
