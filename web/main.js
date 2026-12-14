@@ -1711,6 +1711,84 @@ function ring(pct, sz, col) {
 const bigBin = b => `<svg class="bbin" width="46" height="62" viewBox="0 0 46 62"><rect x="3" y="6" width="40" height="7" rx="3" fill="var(--${b[0]})"/><path d="M6 15h34l-3 41a4 4 0 0 1-4 4H13a4 4 0 0 1-4-4z" fill="var(--${b[0]})"/><path d="M15 22v30M23 22v30M31 22v30" stroke="rgba(255,255,255,.28)" stroke-width="2.4" stroke-linecap="round"/><rect x="17" y="2" width="12" height="5" rx="2" fill="var(--${b[0]})"/></svg>`;
 function greet() { const h = now().getHours(); return h < 5 ? 'Gute Nacht' : h < 11 ? 'Guten Morgen' : h < 17 ? 'Schönen Tag' : h < 22 ? 'Guten Abend' : 'Gute Nacht'; }
 
+// ---------- Farbthemen (Hub): Fröhlich, Klassisch, Weihnachten, Neujahr, Automatisch ----------
+const FARBEN = [['auto', 'Automatisch'], ['froh', 'Fröhlich'], ['klassisch', 'Klassisch'], ['xmas', 'Weihnachten'], ['ny', 'Neujahr']];
+const farbWahl = () => LS.get('farbe', 'auto');
+function farbe() {
+  const f = farbWahl(); if (f !== 'auto') return f;
+  const d = new Date(now()), m = d.getMonth(), t = d.getDate();
+  if (m === 11 && t <= 26) return 'xmas';
+  if ((m === 11 && t >= 27) || (m === 0 && t <= 6)) return 'ny';
+  return 'froh';
+}
+// Zeile unter dem Datum: Countdown statt Sonnenzeit an besonderen Tagen
+function festZeile() {
+  const f = farbe(), d = new Date(now()), m = d.getMonth(), t = d.getDate();
+  if (f === 'xmas' && m === 11) {
+    if (t < 24) { const n = 24 - t; return `Noch ${n} ${n === 1 ? 'Tag' : 'Tage'} bis Heiligabend`; }
+    if (t === 24) return 'Heute ist Heiligabend';
+    if (t <= 26) return 'Frohe Weihnachten';
+  }
+  if (f === 'ny') {
+    if (m === 11 && t === 31) { const end = new Date(d.getFullYear() + 1, 0, 1).getTime(), left = Math.max(0, end - d.getTime()), h = Math.floor(left / 3600000), mi = Math.floor(left % 3600000 / 60000); return `Noch ${h ? h + ' Std. ' : ''}${mi} Min. bis ${d.getFullYear() + 1}`; }
+    if (m === 0 && t === 1) return `Frohes neues Jahr ${d.getFullYear()}`;
+  }
+  return '';
+}
+// Deko-Ebene hinter (Schnee, Feuerwerk) und über den Kacheln (Lichterkette)
+let fwTimer = null;
+function themeDeco() {
+  const f = S.hub ? farbe() : '';
+  document.body.dataset.farbe = f;
+  let el = $('#thdeco');
+  if (!S.hub || (f !== 'xmas' && f !== 'ny')) { if (el) el.remove(); fwStop(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'thdeco'; el.setAttribute('aria-hidden', 'true'); document.body.insertBefore(el, document.body.firstChild); }
+  if (el.dataset.f === f) return;
+  el.dataset.f = f;
+  if (f === 'xmas') {
+    fwStop();
+    const t = Date.now() / 1000, rnd = i => { const x = Math.sin(i * 91.17 + 3.7) * 43758.5453; return x - Math.floor(x); };
+    let snow = '';
+    for (let i = 0; i < 46; i++) { const d = 9 + rnd(i) * 8; snow += `<i class="fx-snow" style="left:${(rnd(i + 1) * 100).toFixed(1)}%;--s:${(2.5 + rnd(i + 2) * 4).toFixed(1)}px;animation-duration:${d.toFixed(1)}s;animation-delay:-${((t + rnd(i + 3) * d) % d).toFixed(2)}s;opacity:${(.35 + rnd(i + 4) * .5).toFixed(2)}"></i>`; }
+    const N = 26, cols = ['#E53935', '#FFC53D', '#43A047', '#42A5F5', '#FF7043'];
+    let bulbs = '';
+    for (let i = 0; i < N; i++) { const x = (i + .5) / N * 100, y = 10 + Math.sin(i * Math.PI / 2.5) * 5; bulbs += `<i class="bulb" style="left:${x.toFixed(2)}%;top:${y.toFixed(1)}px;--c:${cols[i % cols.length]};animation-delay:-${(rnd(i + 9) * 3).toFixed(2)}s"></i>`; }
+    el.innerHTML = `<div class="sky-fx snowfall">${snow}</div><div class="garland"><svg viewBox="0 0 100 20" preserveAspectRatio="none"><path d="${Array.from({ length: N + 1 }, (_, i) => `${i ? 'L' : 'M'}${(i / N * 100).toFixed(2)} ${(6 + Math.sin((i - .5) * Math.PI / 2.5) * 5).toFixed(2)}`).join(' ')}" /></svg>${bulbs}</div>`;
+  } else {
+    el.innerHTML = '<canvas class="fw"></canvas>';
+    fwStart(el.querySelector('canvas'));
+  }
+}
+// Feuerwerk: nur alle paar Sekunden eine Rakete, dazwischen kein Zeichnen (schont den Akku)
+function fwStop() { clearTimeout(fwTimer); fwTimer = null; }
+function fwStart(cv, big) {
+  fwStop();
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const g = cv.getContext('2d');
+  const size = () => { cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0); };
+  size();
+  const cols = ['#FFD54F', '#FF8A65', '#BA68C8', '#4FC3F7', '#FFFFFF', '#F06292', '#AED581'];
+  const burst = () => {
+    if (!cv.isConnected) return;
+    if (document.hidden || nightDark) { fwTimer = setTimeout(burst, 8000); return; }
+    size();
+    const x = innerWidth * (.1 + Math.random() * .8), y = innerHeight * (.12 + Math.random() * .45), c = cols[Math.floor(Math.random() * cols.length)], c2 = cols[Math.floor(Math.random() * cols.length)];
+    const ps = []; const n = big ? 110 : 70;
+    for (let i = 0; i < n; i++) { const a = i / n * 6.283 + Math.random() * .1, v = (big ? 3.4 : 2.6) + Math.random() * (big ? 3.2 : 2.2); ps.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, c: i % 3 ? c : c2 }); }
+    const t0 = performance.now(), T = 1700;
+    (function step(ts) {
+      const k = (ts - t0) / T;
+      g.clearRect(0, 0, innerWidth, innerHeight);
+      if (k >= 1 || !cv.isConnected) { fwTimer = setTimeout(burst, (big ? 1200 : 3500) + Math.random() * (big ? 1800 : 4500)); return; }
+      g.globalCompositeOperation = 'lighter'; g.lineCap = 'round';
+      for (const q of ps) { const ox = q.x, oy = q.y; q.vx *= .975; q.vy = q.vy * .975 + .045; q.x += q.vx; q.y += q.vy; g.globalAlpha = Math.max(0, 1 - k * k); g.strokeStyle = q.c; g.lineWidth = big ? 3.6 : 2.6; g.beginPath(); g.moveTo(ox - q.vx * 3, oy - q.vy * 3); g.lineTo(q.x, q.y); g.stroke(); }
+      g.globalCompositeOperation = 'source-over';
+      requestAnimationFrame(step);
+    })(t0);
+  };
+  fwTimer = setTimeout(burst, 600);
+}
+
 // ---------- Lebendiger Himmel (Uhr-Kachel und Ruhemodus) ----------
 // Phase aus Sonnenauf- und -untergang, Wetter aus Open-Meteo; Bewegung läuft zeitbasiert weiter, auch wenn neu gezeichnet wird
 function skyPhase() {
@@ -1798,7 +1876,7 @@ function ambCheck() {
   else if (ambOn) ambPaint();
 }
 function ambShow() { ambOn = true; let el = $('#amb'); if (!el) { el = document.createElement('div'); el.id = 'amb'; document.body.appendChild(el); } ambPaint(); requestAnimationFrame(() => el.classList.add('on')); }
-function ambHide() { ambOn = false; const el = $('#amb'); if (el) { el.classList.remove('on'); setTimeout(() => { if (!ambOn && el.parentNode) el.remove(); }, 450); } }
+function ambHide() { ambOn = false; if (farbe() === 'ny' && $('#thdeco canvas')) fwStart($('#thdeco canvas')); else if (farbe() !== 'ny') fwStop(); const el = $('#amb'); if (el) { el.classList.remove('on'); setTimeout(() => { if (!ambOn && el.parentNode) el.remove(); }, 450); } }
 function ambPaint() {
   const el = $('#amb'); if (!el) return;
   const w = wxNow(), sc = skyClass(w), d = now(), t0 = today();
@@ -1812,11 +1890,16 @@ function ambPaint() {
   if (open) chips.push(`<div class="am-c"><span>Heute noch</span><b>${open} ${open === 1 ? 'Aufgabe' : 'Aufgaben'}</b></div>`);
   const shift = Math.round(Math.sin(d.getMinutes() / 60 * 6.28) * 18), shiftY = Math.round(Math.cos(d.getMinutes() / 60 * 6.28) * 12); // gegen Einbrennen
   el.className = (el.classList.contains('on') ? 'on ' : '') + sc.cls;
-  el.innerHTML = `${skyFx(w, true)}<div class="am-in" style="transform:translate(${shift}px,${shiftY}px)">
+  const fb = farbe();
+  el.dataset.farbe = fb;
+  const deco = fb === 'xmas' ? `<div class="sky-fx am-snow">${Array.from({ length: 70 }, (_, i) => { const r = x => { const v = Math.sin((i + x) * 57.3 + 1.3) * 43758.5; return v - Math.floor(v); }; const dd = 8 + r(1) * 8; return `<i class="fx-snow" style="left:${(r(2) * 100).toFixed(1)}%;--s:${(3 + r(3) * 5).toFixed(1)}px;animation-duration:${dd.toFixed(1)}s;animation-delay:-${((Date.now() / 1000 + r(4) * dd) % dd).toFixed(2)}s"></i>`; }).join('')}</div>` : fb === 'ny' ? '<canvas class="fw am-fw"></canvas>' : '';
+  el.innerHTML = `${skyFx(w, true)}${deco}<div class="am-in" style="transform:translate(${shift}px,${shiftY}px)">
     <div class="am-clock">${hm(d)}</div><div class="am-date">${esc(dayLong(t0))}</div>
+    ${festZeile() ? `<div class="am-fest">${esc(festZeile())}</div>` : ''}
     ${w ? `<div class="am-wx">${wxIcon(w.code, w.day, 54)}<b>${deg(w.temp)}</b><span>${esc(WXT[w.code] || '')} · ${deg(w.max)} / ${deg(w.min)}</span></div>` : ''}
     ${chips.length ? `<div class="am-chips">${chips.join('')}</div>` : ''}</div>
     <div class="am-hint">Zum Öffnen tippen</div>`;
+  const cv = el.querySelector('.am-fw'); if (cv) fwStart(cv, true); else if (farbe() !== 'ny') fwStop();
 }
 setInterval(ambCheck, 10000);
 
@@ -1865,7 +1948,7 @@ function renderHub() {
     <div class="t-list">${tl}</div>
     <div class="t-add">${canListen() ? `<button class="pill" id="hubMic" aria-label="Sprechen">${I.mic(24)}</button>` : ''}<button class="pill" id="hubTerm" data-termin="1" aria-label="Termin eintragen">${I.kalender(20)}<span>Termin</span></button><button class="pill pri" id="hubAdd">${I.plus(22)} Neu</button><button class="pill" id="hubGear" aria-label="Einstellungen">${I.gear(22)}</button></div></div>
   <div class="tile cw ${skyClass(w).cls}">${skyFx(w, false)}
-    <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div>${w && sunInfo() ? `<div class="sun">${esc(sunInfo())}</div>` : ''}</div>
+    <div class="cw-top"><div><div class="clock">${hm(d)}</div><div class="date">${esc(dayLong(t0))}</div>${festZeile() ? `<div class="sun fest">${esc(festZeile())}</div>` : w && sunInfo() ? `<div class="sun">${esc(sunInfo())}</div>` : ''}</div>
       ${w ? `<div class="cw-now">${wxIcon(w.code, w.day, 58)}<div><div class="wx-temp">${deg(w.temp)}</div><div class="wx-txt">${deg(w.max)} / ${deg(w.min)}</div></div></div>` : ''}</div>
     ${w ? `<div class="wx-hours">${w.hours.slice(0, 3).map(h => `<div><span>${h.t}</span>${wxIcon(h.code, h.day, 28)}<b>${deg(h.temp)}</b></div>`).join('')}${w.tomorrow ? `<div class="wx-tm"><span>Morgen</span>${wxIcon(w.tomorrow.code, 1, 28)}<b>${deg(w.tomorrow.max)}</b></div>` : ''}</div>` : '<div class="wx-wait">Wetter wird geladen …</div>'}
 </div>
@@ -1874,6 +1957,7 @@ function renderHub() {
   ${calTile()}
   ${cookTile()}
   ${skyTile()}`;
+  themeDeco();
   fitCook();
   if (keepQ) { const q = $('#ckQ'); if (q) { q.value = keepQ.v; q.focus(); try { q.setSelectionRange(keepQ.a, keepQ.a); } catch (e) { } } }
   for (const k in keep) { const el = $('#hub ' + k); if (el) el.scrollTop = keep[k]; }
@@ -1938,6 +2022,7 @@ function renderHeader() {
 function render() {
   if (!S.token || !S.cfg) return;
   document.body.classList.toggle('hub', !!S.hub);
+  if (!S.hub) themeDeco();
   document.body.classList.toggle('shop', S.shop && S.screen === 'einkauf');
   keepAwake((!!S.hub && !nightDark) || (S.shop && S.screen === 'einkauf') || S.cook.open);
   if (S.hub) { renderHub(); return; }
@@ -2183,6 +2268,7 @@ function openSettings() {
     </div></div>
     <div class="set-g"><div class="set-h">Tablet-Hub</div><div class="set-card">
       <button class="set-r" id="sHub"><div class="grow"><b>Als Hub anzeigen</b><small>Großansicht für ein aufgestelltes Tablet, Bildschirm bleibt an</small></div><span class="sw ${S.hub ? 'on' : ''}"><i></i></span></button>
+      <div class="set-r col"><div class="grow"><b>Farbthema</b><small>${farbWahl() === 'auto' ? `Automatisch: jetzt ${esc((FARBEN.find(x => x[0] === farbe()) || [, ''])[1])} · Advent Weihnachten, Silvester Neujahr` : 'Fest gewählt'}</small></div><div class="farb-g">${FARBEN.map(([k, n]) => `<button class="farb ${farbWahl() === k ? 'on' : ''}" data-farbe="${k}"><i class="sw sw-${k}"></i><span>${n}</span></button>`).join('')}</div></div>
       <div class="set-r"><div class="grow"><b>Ruhemodus</b><small>${ambMin() ? `Nach ${ambMin()} Minuten ohne Berührung: große Uhr mit Himmel` : 'Aus'}</small></div><div class="seg mini">${[[0, 'Aus'], [2, '2 Min.'], [5, '5 Min.'], [10, '10 Min.']].map(([k, n]) => `<button class="chip ${ambMin() === k ? 'on' : ''}" data-amb="${k}">${n}</button>`).join('')}</div></div>
       <div class="set-r"><div class="grow"><b>Nachtruhe</b><small>${scr().mode === 'off' ? 'Bildschirm geht aus, morgens wieder an' : 'Nur gedimmte Uhr, Bildschirm bleibt an'}</small></div><div class="seg mini">${[['off', 'Bildschirm aus'], ['dim', 'Nur dimmen']].map(([k, n]) => `<button class="chip ${scr().mode === k ? 'on' : ''}" data-scrmode="${k}">${n}</button>`).join('')}</div></div>
       <div class="set-r"><div class="grow"><b>Von – bis</b></div><input type="time" id="scrOff" class="tm-in" value="${esc(scr().off)}"><span style="color:var(--muted)">–</span><input type="time" id="scrOn" class="tm-in" value="${esc(scr().on)}"></div>
@@ -2215,6 +2301,7 @@ function openSettings() {
   $('#sCal').onclick = openCals;
   const scrSave = () => { const c = scr(); c.off = $('#scrOff').value || c.off; c.on = $('#scrOn').value || c.on; LS.set('scr', c); nightDark = null; applyScreenPlan(); renderNight(); };
   $('#scrOff').onchange = scrSave; $('#scrOn').onchange = scrSave;
+  $$('[data-farbe]').forEach(b => b.onclick = () => { LS.set('farbe', b.dataset.farbe); const d = $('#thdeco'); if (d) d.dataset.f = ''; themeDeco(); if (S.hub) renderHub(); openSettings(); });
   $$('[data-amb]').forEach(b => b.onclick = () => { LS.set('amb', +b.dataset.amb); openSettings(); });
   $$('[data-scrmode]').forEach(b => b.onclick = () => { const c = scr(); c.mode = b.dataset.scrmode; LS.set('scr', c); nightDark = null; applyScreenPlan(); openSettings(); renderNight(); });
 }
