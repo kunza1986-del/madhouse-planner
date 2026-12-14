@@ -53,10 +53,12 @@ public class MainActivity extends Activity {
     private boolean vollbildAn = false;
     private FrameLayout wurzel;
     private WebView koch; // Browserfenster zum Kochen (ohne App-Schnittstelle)
+    private volatile String start = ""; // "neu": aus dem Widget, gleich eine neue Aufgabe anlegen
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state == null && getIntent() != null) start = String.valueOf(getIntent().getStringExtra("start")).equals("neu") ? "neu" : "";
         web = new WebView(this);
         boolean nacht = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         web.setBackgroundColor(Color.parseColor(nacht ? "#0A1220" : "#F2F5F9"));
@@ -110,6 +112,17 @@ public class MainActivity extends Activity {
 
     /** Wird aus JavaScript aufgerufen (window.MadhouseAndroid). */
     private class Bruecke {
+        /** Heute-Liste für das Startbildschirm-Widget. */
+        @JavascriptInterface
+        public void widgetSync(final String json) {
+            final android.content.Context app = getApplicationContext();
+            new Thread(() -> HeuteWidget.fromWeb(app, json)).start();
+        }
+
+        /** Einmal abfragen, ob die App aus dem Widget mit „Neu“ gestartet wurde. */
+        @JavascriptInterface
+        public String takeStart() { String s = start; start = ""; return s; }
+
         @JavascriptInterface
         public void keepScreenOn(final boolean an) {
             runOnUiThread(() -> {
@@ -372,6 +385,16 @@ public class MainActivity extends Activity {
             o.put("load", laedt);
             web.evaluateJavascript("window.onKoch && window.onKoch(" + o + ")", null);
         } catch (Exception e) { }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if ("neu".equals(intent.getStringExtra("start")) && web != null) {
+            start = "";
+            web.evaluateJavascript("window.__mh && window.__mh.neu && window.__mh.neu()", null);
+        }
     }
 
     @Override

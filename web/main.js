@@ -91,7 +91,22 @@ const S = {
   nightOff: 0,
 };
 if (S.hub === null) S.hub = !!(AND && AND.isTablet && AND.isTablet()) || /[?&]hub\b/.test(location.search);
-const save = () => { LS.set('tasks', S.tasks); LS.set('queue', S.queue); LS.set('done', S.done); };
+const save = () => { LS.set('tasks', S.tasks); LS.set('queue', S.queue); LS.set('done', S.done); widgetPush(); };
+// Startbildschirm-Widget (Android): Heute-Liste wie im Hub an die App geben (gebündelt, höchstens einmal pro Sekunde)
+let wgT = 0, wgLast = '';
+function widgetPush() {
+  if (!AND || !AND.widgetSync || !S.token || !S.cfg) return;
+  clearTimeout(wgT);
+  wgT = setTimeout(() => {
+    try {
+      const it = t => { const d = dueOf(t); return { id: String(t.id), c: t.content, p: personOf(t), date: d ? d.date : '', time: d && d.time ? d.time : '', ts: d ? d.ts : 0 }; };
+      const t0 = today(), done = S.done.day === t0 ? S.done.items.filter(x => isAufgabe(x) && !String(x.id).startsWith('tmp')) : [];
+      const j = JSON.stringify({ token: S.token, proj: S.cfg.haushalt, secM: sec('Müll') || '', secW: sec('Wäsche') || '', sync: S.lastSync || 0, day: t0,
+        open: hubList().filter(x => !String(x.id).startsWith('tmp')).map(it), done: done.map(it) });
+      if (j !== wgLast) { wgLast = j; AND.widgetSync(j); }
+    } catch (e) { }
+  }, 1000);
+}
 
 const SEC_E = ['Obst & Gemüse', 'Brot & Backwaren', 'Kühlung', 'Tiefkühl', 'Vorrat', 'Getränke', 'Drogerie', 'Baby', 'Sonstiges'];
 const SEC_H = ['Aufgaben', 'Putzplan', 'Wäsche', 'Müll'];
@@ -2644,4 +2659,6 @@ window.addEventListener('online', () => sync(true));
 window.addEventListener('offline', () => { S.syncState = 'wait'; render(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !AND) navigator.serviceWorker.register('sw.js').catch(() => { });
 init();
-window.__mh = { S, sync, parseInput, render };
+window.__mh = { S, sync, parseInput, render, neu: () => openAdd('') };
+if (AND && AND.takeStart && S.token && S.cfg && AND.takeStart() === 'neu') setTimeout(() => openAdd(''), 300);
+widgetPush();

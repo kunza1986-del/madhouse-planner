@@ -1,3 +1,14 @@
 <resources>
     <color name="bg">#0A1220</color>
+    <!-- Startbildschirm-Widget -->
+    <color name="w_bg">#111C2E</color>
+    <color name="w_ink">#EAF0F8</color>
+    <color name="w_muted">#A2B1C6</color>
+    <color name="w_ring">#6F819B</color>
+    <color name="w_brand">#8DB4F2</color>
+    <color name="w_onbrand">#0B1F3A</color>
+    <color name="w_mint">#5FD39A</color>
+    <color name="w_onmint">#0B2418</color>
+    <color name="w_track">#24324A</color>
+    <color name="w_late">#F3A06E</color>
 </resources>
