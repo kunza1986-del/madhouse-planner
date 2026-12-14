@@ -16,6 +16,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 // ---------- Symbole ----------
 const ic = (d, s = 24, w = 2) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const I = {
+  x: s => ic('<path d="M6 6l12 12M18 6 6 18"/>', s, 2.4),
+  reload: s => ic('<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/>', s),
   spark: s => ic('<path d="M12 3c.6 4.6 3.4 7.4 9 9-5.6 1.6-8.4 4.4-9 9-.6-4.6-3.4-7.4-9-9 5.6-1.6 8.4-4.4 9-9Z"/>', s),
   eye: s => ic('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>', s),
   heute: s => ic('<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="m9.5 14.5 2 2 3.5-4"/>', s),
@@ -1083,6 +1085,100 @@ setInterval(() => {
   loadSky();
 }, 2000);
 
+// ---------- Kochen: Rezeptseiten im Browserfenster der App (Bildschirm bleibt an) ----------
+const COOK_SITES = [
+  { n: 'Cookidoo', d: 'Thermomix-Rezepte', u: 'https://cookidoo.de/foundation/de-DE', m: 'Co', c: '#2E7D4F' },
+  { n: 'Chefkoch', d: 'Riesige Auswahl', u: 'https://www.chefkoch.de/', m: 'Ch', c: '#B7832F' },
+  { n: 'Rezeptwelt', d: 'Thermomix-Community', u: 'https://www.rezeptwelt.de/', m: 'Rw', c: '#2B8A9A' },
+  { n: 'Lecker', d: 'Alltagsküche', u: 'https://www.lecker.de/', m: 'Le', c: '#9C4F78' },
+  { n: 'Kitchen Stories', d: 'Mit Videos', u: 'https://www.kitchenstories.com/de', m: 'KS', c: '#1D4F91' },
+  { n: 'EAT SMARTER', d: 'Gesund kochen', u: 'https://eatsmarter.de/', m: 'ES', c: '#5B7A2E' },
+];
+const COOK_SEARCH = {
+  chefkoch: ['Chefkoch', q => `https://www.chefkoch.de/rs/s0/${encodeURIComponent(q)}/Rezepte.html`],
+  cookidoo: ['Cookidoo', q => `https://cookidoo.de/search/de-DE?query=${encodeURIComponent(q)}`],
+};
+S.cook = { open: false, url: '', title: '', back: false, load: false, tm: false };
+let COOKH = LS.get('cook-hist', []);
+const cookTitle = t => String(t || '').split(/\s+[|–—]\s+|\s+-\s+(?=[^-]*$)/)[0].trim();
+const cookHost = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch (e) { return ''; } };
+const KBAR_H = () => { const el = $('#kbar'); return el ? Math.ceil(el.getBoundingClientRect().height) : 68; };
+const canCookInApp = () => !!(AND && AND.kochOpen);
+function kochOpen(url) {
+  if (!canCookInApp()) { window.open(url, '_blank', 'noopener'); return; }
+  S.cook.open = true; S.cook.tm = false;
+  if (url) { S.cook.url = url; S.cook.title = ''; S.cook.load = true; }
+  paintKbar();
+  AND.kochOpen(url || '', KBAR_H());
+  render();
+}
+window.kochClose = function () {
+  if (!S.cook.open) return false;
+  S.cook.open = false; S.cook.tm = false;
+  try { AND.kochClose(); } catch (e) { }
+  paintKbar(); render();
+  return true;
+};
+window.onKoch = o => {
+  Object.assign(S.cook, { url: o.url || S.cook.url, title: o.title || '', back: !!o.back, load: !!o.load });
+  if (!o.load) cookRemember(S.cook.url, S.cook.title);
+  paintKbar();
+};
+// zuletzt geöffnete Rezepte (keine Start- und Suchseiten)
+function cookRemember(u, t) {
+  let p; try { p = new URL(u); } catch (e) { return; }
+  if (!/^https?:$/.test(p.protocol) || p.pathname.length < 3 || /\/(search|suche|rs)\b|[?&](q|query|search)=|\/(login|signin|anmelden|profile|konto)/i.test(p.pathname + p.search)) return;
+  const title = cookTitle(t);
+  if (!title || title.length < 3 || /^https?:/.test(title)) return;
+  const key = p.origin + p.pathname;
+  COOKH = [{ u: key, t: title.slice(0, 90), ts: Date.now() }].concat(COOKH.filter(h => h.u !== key)).slice(0, 8);
+  LS.set('cook-hist', COOKH);
+}
+function paintKbar() {
+  let el = $('#kbar');
+  document.body.classList.toggle('cooking', S.cook.open);
+  if (!S.cook.open) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'kbar'; document.body.appendChild(el); }
+  const run = TIMERS.map(t => `<button class="kb-tm ${t.end <= Date.now() ? 'ring' : ''}" data-tmx="${t.id}" aria-label="Timer ${esc(t.name)} stoppen"><b data-tml="${t.id}">${fmtLeft(t.end - Date.now())}</b><span>${esc(t.name)}</span><i>×</i></button>`).join('');
+  el.innerHTML = `<div class="kb-row">
+      <button class="kb-b kb-x" data-kb="close" aria-label="Rezept schließen">${I.x(22)}<span>Fertig</span></button>
+      <button class="kb-b" data-kb="back" ${S.cook.back ? '' : 'disabled'} aria-label="Zurück">${I.back(22)}</button>
+      <button class="kb-b ${S.cook.load ? 'spin' : ''}" data-kb="reload" aria-label="Neu laden">${I.reload(20)}</button>
+      <div class="kb-t"><b>${esc(cookTitle(S.cook.title) || (S.cook.load ? 'Lädt …' : cookHost(S.cook.url)))}</b><span>${esc(cookHost(S.cook.url))} · Bildschirm bleibt an</span></div>
+      <div class="kb-run">${run}</div>
+      <button class="kb-b kb-timer ${S.cook.tm ? 'on' : ''}" data-kb="tm" aria-expanded="${S.cook.tm}">${I.timer(20)}<span>Timer</span></button>
+    </div>${S.cook.tm ? `<div class="kb-g">${Array.from({ length: 15 }, (_, k) => `<button data-tmq="${k + 1}" aria-label="${k + 1} ${k ? 'Minuten' : 'Minute'}">${k + 1}</button>`).join('')}</div>` : ''}`;
+}
+function kbAction(a) {
+  vib(8);
+  if (a === 'close') return window.kochClose();
+  if (a === 'back') return AND.kochBack();
+  if (a === 'reload') return AND.kochReload();
+  if (a === 'tm') { S.cook.tm = !S.cook.tm; paintKbar(); AND.kochTop(KBAR_H()); }
+}
+function cookSearch(q) {
+  q = String(q || '').trim(); if (!q) return;
+  const eng = COOK_SEARCH[LS.get('cook-eng', 'chefkoch')] || COOK_SEARCH.chefkoch;
+  kochOpen(eng[1](q));
+}
+function fitCook() {
+  const t = $('#hub .cook'); if (!t) return;
+  const bottom = t.getBoundingClientRect().bottom - parseFloat(getComputedStyle(t).paddingBottom || 0);
+  const rows = $$('#hub .ck-r');
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i].getBoundingClientRect().bottom > bottom + 1) rows[i].remove();
+  const box = $('#hub .ck-last'); if (box && !box.querySelector('.ck-r')) box.remove();
+}
+function cookTile() {
+  const eng = LS.get('cook-eng', 'chefkoch');
+  const last = COOKH.slice(0, 3);
+  return `<div class="tile cook"><div class="ck-head"><div class="t-h">Kochen</div><div class="ck-eng" role="group" aria-label="Suchen bei">${Object.keys(COOK_SEARCH).map(k => `<button class="${eng === k ? 'on' : ''}" data-ckeng="${k}">${COOK_SEARCH[k][0]}</button>`).join('')}</div></div>
+    <div class="ck-s"><input id="ckQ" placeholder="Rezept suchen …" enterkeyhint="search" autocomplete="off" aria-label="Rezept suchen bei ${COOK_SEARCH[eng] ? COOK_SEARCH[eng][0] : 'Chefkoch'}"><button class="ck-go" data-ckgo="1" aria-label="Suchen">${I.send(18)}</button></div>
+    <div class="ck-g">${COOK_SITES.map(s2 => `<button class="ck-site" data-ckurl="${esc(s2.u)}" title="${esc(s2.d)}"><i style="--c:${s2.c}">${s2.m}</i><b>${esc(s2.n)}</b></button>`).join('')}</div>
+    ${last.length ? `<div class="ck-last"><div class="ck-lh">Zuletzt gekocht</div>${last.map(h => `<button class="ck-r" data-ckurl="${esc(h.u)}"><b>${esc(h.t)}</b><span>${esc(cookHost(h.u))}</span></button>`).join('')}</div>` : ''}
+    ${canCookInApp() ? '' : '<div class="ck-note">Öffnet im Browser. In der Android-App bleibt der Bildschirm an.</div>'}
+  </div>`;
+}
+
 // ---------- Timer ----------
 let TIMERS = LS.get('timers', []);
 let audioCtx = null, alarmLoop = null;
@@ -1106,8 +1202,9 @@ function addTimer(sec, name) {
   TIMERS.push(t); LS.set('timers', TIMERS); vib(15);
   snack(`Timer ${t.name} · fertig um ${hm(new Date(t.end))}`);
   if (S.hub) renderHub();
+  if (S.cook.open) { S.cook.tm = false; paintKbar(); AND.kochTop(KBAR_H()); }
 }
-function stopTimer(id) { TIMERS = TIMERS.filter(t => t.id !== id); LS.set('timers', TIMERS); if (S.hub) renderHub(); }
+function stopTimer(id) { TIMERS = TIMERS.filter(t => t.id !== id); LS.set('timers', TIMERS); if (S.hub) renderHub(); if (S.cook.open) paintKbar(); }
 function ringTimer(t) {
   t.rung = true; LS.set('timers', TIMERS);
   S.nightOff = Date.now() + 120000;
@@ -1115,11 +1212,12 @@ function ringTimer(t) {
   el.innerHTML = `<div class="al-in"><div class="al-ic">${I.timer(64)}</div><div class="al-t">${esc(t.name)}</div><div class="al-s">ist fertig</div>
     <div class="al-b"><button class="pill" data-al-snooze="${esc(t.id)}">+1 Minute</button><button class="pill pri" data-al-off="${esc(t.id)}">Aus</button></div></div>`;
   el.classList.add('on');
+  if (S.cook.open) { try { AND.kochHide(true); } catch (e) { } paintKbar(); }
   clearInterval(alarmLoop); chime(); vib(400);
   const stopAt = Date.now() + 180000;
   alarmLoop = setInterval(() => { if (Date.now() > stopAt) return alarmOff(); chime(); vib(300); }, 1600);
 }
-function alarmOff(id) { clearInterval(alarmLoop); alarmLoop = null; const el = $('#alarm'); if (el) el.classList.remove('on'); if (id) stopTimer(id); }
+function alarmOff(id) { clearInterval(alarmLoop); alarmLoop = null; const el = $('#alarm'); if (el) el.classList.remove('on'); if (id) stopTimer(id); if (S.cook.open) { try { AND.kochHide(false); } catch (e) { } paintKbar(); } }
 setInterval(() => {
   if (!TIMERS.length) return;
   const n = Date.now();
@@ -1615,6 +1713,7 @@ function renderHub() {
 
   const keep = {}; ['.t-list', '.fl-cards', '.cal-list'].forEach(k => { const el = $('#hub ' + k); if (el) keep[k] = el.scrollTop; });
   const w = wxNow();
+  const ae = document.activeElement, keepQ = ae && ae.id === 'ckQ' ? { v: ae.value, a: ae.selectionStart } : null;
   $('#hub').innerHTML = `
   <div class="tile today"><div class="t-row"><div><div class="t-h">Heute</div><div class="t-sub">${total ? `${done.length} von ${total} erledigt` : esc(dayLong(t0))}</div></div>
       <div class="t-ring">${ring(pct, 64, 'var(--ok)')}<span>${total ? Math.round(pct * 100) + '%' : '✓'}</span></div></div>
@@ -1628,8 +1727,10 @@ function renderHub() {
   ${timerTile()}
   ${muell}
   ${calTile()}
-  ${fleetTile()}
+  ${cookTile()}
   ${skyTile()}`;
+  fitCook();
+  if (keepQ) { const q = $('#ckQ'); if (q) { q.value = keepQ.v; q.focus(); try { q.setSelectionRange(keepQ.a, keepQ.a); } catch (e) { } } }
   for (const k in keep) { const el = $('#hub ' + k); if (el) el.scrollTop = keep[k]; }
   renderNight();
 }
@@ -1657,7 +1758,7 @@ function applyScreenPlan() {
 }
 function renderNight() {
   const el = $('#night');
-  const on = S.hub && isNight() && Date.now() > S.nightOff && !$('#ov').classList.contains('on');
+  const on = S.hub && isNight() && Date.now() > S.nightOff && !$('#ov').classList.contains('on') && !S.cook.open;
   el.classList.toggle('on', on);
   const off = on && scr().mode === 'off';
   el.classList.toggle('black', off);
@@ -1693,7 +1794,7 @@ function render() {
   if (!S.token || !S.cfg) return;
   document.body.classList.toggle('hub', !!S.hub);
   document.body.classList.toggle('shop', S.shop && S.screen === 'einkauf');
-  keepAwake((!!S.hub && !nightDark) || (S.shop && S.screen === 'einkauf'));
+  keepAwake((!!S.hub && !nightDark) || (S.shop && S.screen === 'einkauf') || S.cook.open);
   if (S.hub) { renderHub(); return; }
   $$('.screen').forEach(s => s.classList.toggle('on', s.id === 's-' + S.screen));
   renderHeader();
@@ -1939,7 +2040,6 @@ function openSettings() {
       <button class="set-r" id="sHub"><div class="grow"><b>Als Hub anzeigen</b><small>Großansicht für ein aufgestelltes Tablet, Bildschirm bleibt an</small></div><span class="sw ${S.hub ? 'on' : ''}"><i></i></span></button>
       <div class="set-r"><div class="grow"><b>Nachtruhe</b><small>${scr().mode === 'off' ? 'Bildschirm geht aus, morgens wieder an' : 'Nur gedimmte Uhr, Bildschirm bleibt an'}</small></div><div class="seg mini">${[['off', 'Bildschirm aus'], ['dim', 'Nur dimmen']].map(([k, n]) => `<button class="chip ${scr().mode === k ? 'on' : ''}" data-scrmode="${k}">${n}</button>`).join('')}</div></div>
       <div class="set-r"><div class="grow"><b>Von – bis</b></div><input type="time" id="scrOff" class="tm-in" value="${esc(scr().off)}"><span style="color:var(--muted)">–</span><input type="time" id="scrOn" class="tm-in" value="${esc(scr().on)}"></div>
-      <button class="set-r" id="sFm"><div class="grow"><b>SCA-Flotte</b><small>${fmCfg().key ? (fmErr ? 'Sammeldienst ' + esc(fmErr) : 'Mit SCA-Sammeldienst verbunden') : 'Nur adsb.lol, letzter Standort bis 7 Tage'}</small></div><span class="chev">›</span></button>
       <button class="set-r" id="sCal"><div class="grow"><b>Familienkalender</b><small>${CALS.length ? esc(CALS.map(c => c.name).join(', ')) : 'Google-Kalender verbinden'}</small></div><span class="chev">›</span></button>
       <div class="set-r"><div class="grow"><b>Wetter-Ort</b></div><div class="inp mini"><input id="sWx" value="${esc(wxLoc().name)}" enterkeyhint="done" autocomplete="off"><button class="go" id="sWxGo" aria-label="Übernehmen">${I.send(18)}</button></div></div>
     </div></div>
@@ -1967,7 +2067,6 @@ function openSettings() {
   $('#sWxGo').onclick = wxSet;
   $('#sWx').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wxSet(); } });
   $('#sCal').onclick = openCals;
-  $('#sFm').onclick = openFm;
   const scrSave = () => { const c = scr(); c.off = $('#scrOff').value || c.off; c.on = $('#scrOn').value || c.on; LS.set('scr', c); nightDark = null; applyScreenPlan(); renderNight(); };
   $('#scrOff').onchange = scrSave; $('#scrOn').onchange = scrSave;
   $$('[data-scrmode]').forEach(b => b.onclick = () => { const c = scr(); c.mode = b.dataset.scrmode; LS.set('scr', c); nightDark = null; applyScreenPlan(); openSettings(); renderNight(); });
@@ -2050,6 +2149,11 @@ const LOGO = `<svg width="52" height="52" viewBox="0 0 52 52"><rect width="52" h
 document.addEventListener('click', e => {
   if (Date.now() < noClickUntil) { e.preventDefault(); e.stopPropagation(); return; }
   const t = e.target;
+  const kb = t.closest('[data-kb]'); if (kb) return kbAction(kb.dataset.kb);
+  const cku = t.closest('[data-ckurl]'); if (cku) { vib(10); return kochOpen(cku.dataset.ckurl); }
+  if (t.closest('[data-ckcont]')) { vib(10); return kochOpen(''); }
+  const cke = t.closest('[data-ckeng]'); if (cke) { LS.set('cook-eng', cke.dataset.ckeng); $$('[data-ckeng]').forEach(b => b.classList.toggle('on', b === cke)); const q = $('#ckQ'); if (q && q.value.trim()) return cookSearch(q.value); return; }
+  if (t.closest('[data-ckgo]')) { const q = $('#ckQ'); if (q && q.value.trim()) return cookSearch(q.value); if (q) q.focus(); return; }
   const g = t.closest('[data-go]'); if (g) return go(g.dataset.go);
   const ck = t.closest('[data-ck]');
   if (ck) {
@@ -2107,6 +2211,7 @@ document.addEventListener('click', e => {
   if (t.closest('[data-open-settings]')) return openCals();
 });
 document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target && e.target.id === 'ckQ') { e.preventDefault(); e.target.blur(); return cookSearch(e.target.value); }
   if (e.key !== 'Enter') return;
   const id = e.target && e.target.id;
   if (id === 'eAdd' && e.target.value.trim()) { e.preventDefault(); addEinkauf(e.target.value); setTimeout(() => $('#eAdd') && $('#eAdd').focus(), 30); }
@@ -2251,6 +2356,8 @@ window.onSpeechFail = () => toast('Keine Spracherkennung gefunden. Bitte die Goo
 window.onSpeech = text => {
   if (!text) return;
   if (micTarget === 'hub') {
+    const rz = /^\s*(rezepte?|koch(?:en)?|kochrezept)\s+(?:für\s+|mit\s+)?(.{2,})$/i.exec(text);
+    if (rz && S.hub) return cookSearch(rz[2]);
     const tmr = parseTimer(text);
     if (tmr) return addTimer(tmr.sec, tmr.name);
     // Tablet-Hub: Gesagtes direkt speichern, mit Rückgängig

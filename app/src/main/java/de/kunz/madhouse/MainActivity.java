@@ -22,7 +22,9 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.view.WindowManager;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -50,6 +52,7 @@ public class MainActivity extends Activity {
     private boolean wach = false;
     private boolean vollbildAn = false;
     private FrameLayout wurzel;
+    private WebView koch; // Browserfenster zum Kochen (ohne App-Schnittstelle)
 
     @Override
     protected void onCreate(Bundle state) {
@@ -160,6 +163,22 @@ public class MainActivity extends Activity {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, c.getTimeInMillis(), pi);
             getSharedPreferences("madhouse", MODE_PRIVATE).edit().putInt("weckH", stunde).putInt("weckM", minute).apply();
         }
+
+        // ----- Kochen: Rezeptseiten im eigenen Fenster, der Bildschirm bleibt dabei an -----
+        @JavascriptInterface
+        public void kochOpen(final String url, final int obenCss) { runOnUiThread(() -> kochZeigen(url, obenCss)); }
+        @JavascriptInterface
+        public void kochTop(final int obenCss) { runOnUiThread(() -> kochRand(obenCss)); }
+        @JavascriptInterface
+        public void kochGo(final String url) { runOnUiThread(() -> { if (koch != null && webAdresse(url)) koch.loadUrl(url); }); }
+        @JavascriptInterface
+        public void kochBack() { runOnUiThread(() -> { if (koch != null && koch.canGoBack()) koch.goBack(); }); }
+        @JavascriptInterface
+        public void kochReload() { runOnUiThread(() -> { if (koch != null) koch.reload(); }); }
+        @JavascriptInterface
+        public void kochHide(final boolean weg) { runOnUiThread(() -> { if (koch != null && koch.getTag() != null) koch.setVisibility(weg ? View.INVISIBLE : View.VISIBLE); }); }
+        @JavascriptInterface
+        public void kochClose() { runOnUiThread(() -> { if (koch != null) { koch.setTag(null); koch.setVisibility(View.GONE); koch.onPause(); } }); }
 
         @JavascriptInterface
         public void vibrate(int ms) {
@@ -289,15 +308,83 @@ public class MainActivity extends Activity {
         web.saveState(out);
     }
 
+    private static boolean webAdresse(String u) { return u != null && (u.startsWith("https://") || u.startsWith("http://")); }
+
+    private void kochRand(int obenCss) {
+        if (koch == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) koch.getLayoutParams();
+        lp.topMargin = Math.round(Math.max(0, obenCss) * getResources().getDisplayMetrics().density);
+        koch.setLayoutParams(lp);
+    }
+
+    private void kochZeigen(String url, int obenCss) {
+        if (koch == null) {
+            koch = new WebView(this);
+            WebSettings ks = koch.getSettings();
+            ks.setJavaScriptEnabled(true);
+            ks.setDomStorageEnabled(true);
+            ks.setAllowFileAccess(false);
+            ks.setAllowContentAccess(false);
+            ks.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            ks.setSupportZoom(true); ks.setBuiltInZoomControls(true); ks.setDisplayZoomControls(false);
+            ks.setLoadWithOverviewMode(true); ks.setUseWideViewPort(true);
+            ks.setSupportMultipleWindows(false);
+            CookieManager.getInstance().setAcceptCookie(true);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(koch, true); // Anmeldung bei Cookidoo & Co. bleibt erhalten
+            koch.setBackgroundColor(Color.WHITE);
+            koch.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                    Uri u = r.getUrl(); String sch = u.getScheme() == null ? "" : u.getScheme();
+                    if ("http".equals(sch) || "https".equals(sch)) return false;
+                    try { // andere Schemata (App-Links, Mail, Telefon) an passende Apps geben
+                        Intent i = "intent".equals(sch) ? Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) : new Intent(Intent.ACTION_VIEW, u);
+                        i.addCategory(Intent.CATEGORY_BROWSABLE); i.setComponent(null); i.setSelector(null);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    } catch (Exception e) { }
+                    return true;
+                }
+                @Override public void onPageStarted(WebView v, String u, android.graphics.Bitmap f) { kochMelden(true); }
+                @Override public void onPageFinished(WebView v, String u) { kochMelden(false); }
+            });
+            koch.setWebChromeClient(new WebChromeClient() {
+                @Override public void onReceivedTitle(WebView v, String t) { kochMelden(v.getProgress() < 100); }
+            });
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+            wurzel.addView(koch, lp);
+        }
+        kochRand(obenCss);
+        koch.setTag("offen");
+        koch.setVisibility(View.VISIBLE);
+        koch.onResume();
+        if (webAdresse(url) && !url.equals(koch.getUrl())) koch.loadUrl(url);
+        kochMelden(koch.getProgress() < 100);
+    }
+
+    private void kochMelden(boolean laedt) {
+        if (koch == null || web == null) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("url", koch.getUrl() == null ? "" : koch.getUrl());
+            o.put("title", koch.getTitle() == null ? "" : koch.getTitle());
+            o.put("back", koch.canGoBack());
+            o.put("load", laedt);
+            web.evaluateJavascript("window.onKoch && window.onKoch(" + o + ")", null);
+        } catch (Exception e) { }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (koch != null && koch.getTag() != null) koch.onResume();
         web.onResume();
         web.evaluateJavascript("window.__mh && window.__mh.sync(true)", null);
     }
 
     @Override
     protected void onPause() {
+        if (koch != null) koch.onPause();
         web.onPause();
         super.onPause();
     }
@@ -305,6 +392,11 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
+        if (koch != null && koch.getTag() != null) { // im Browserfenster: erst zurück blättern, dann schließen
+            if (koch.getVisibility() == View.VISIBLE && koch.canGoBack()) koch.goBack();
+            else web.evaluateJavascript("window.kochClose && window.kochClose()", null);
+            return;
+        }
         web.evaluateJavascript("(window.onAndroidBack ? window.onAndroidBack() : false) ? 'ja' : 'nein'", v -> {
             if (v == null || !v.contains("ja")) finish();
         });
@@ -312,6 +404,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (koch != null) { koch.destroy(); koch = null; }
         if (web != null) { web.destroy(); web = null; }
         super.onDestroy();
     }
